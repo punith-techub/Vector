@@ -1,0 +1,427 @@
+"""Unit and integration tests for Punith's Phase-1 sandbox, contracts, and API routes."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+for p in (str(_PROJECT_ROOT), str(_BACKEND_ROOT)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from app.main import app  # noqa: E402
+from contracts.sample_fixtures import (  # noqa: E402
+    SAMPLE_BINARY_SEARCH_GRAPH,
+    SAMPLE_BINARY_SEARCH_TRACE,
+    SAMPLE_C_HEAP_TRACE,
+    SAMPLE_ORDER_APP_GRAPH,
+    get_sample_fixtures,
+)
+from contracts.schemas import (  # noqa: E402
+    CodeFile,
+    ExecutionTraceResponse,
+    HealthResponse,
+    Preset,
+)
+
+client = TestClient(app)
+
+
+def test_health_and_cors() -> None:
+    resp = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    health = HealthResponse.model_validate(resp.json())
+    assert health.status == "ok"
+    assert health.routes["execute"] is True
+    assert health.routes["export"] is True
+    assert "local_isolated" in health.sandbox_modes
+    assert "c_vm" in health.sandbox_modes
+
+
+def test_presets_catalog_and_schemas() -> None:
+    resp = client.get("/api/presets")
+    assert resp.status_code == 200
+    raw = resp.json()
+    assert len(raw) == 6
+    presets = [Preset.model_validate(item) for item in raw]
+    ids = [p.id for p in presets]
+    assert ids == [
+        "binary-search-lab",
+        "stack-queue-sim",
+        "c-dynamic-memory",
+        "sorting-bottleneck",
+        "order-transaction-app",
+        "enterprise-multilang",
+    ]
+    order_preset = next(p for p in presets if p.id == "order-transaction-app")
+    assert [f.path for f in order_preset.files] == ["api.py", "auth.py", "pricing.py", "db.py"]
+    enterprise_preset = next(p for p in presets if p.id == "enterprise-multilang")
+    assert [f.path for f in enterprise_preset.files] == ["OrderService.java", "payroll.cob", "matrix.f90"]
+    assert enterprise_preset.input_schema.executable is False
+
+
+def test_binary_search_trace_acceptance() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+    resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"arr": [2, 5, 8, 12, 16, 23], "key": 16},
+            "max_steps": 400,
+            "mode": "local",
+        },
+    )
+    assert resp.status_code == 200
+    trace = ExecutionTraceResponse.model_validate(resp.json())
+    assert trace.status == "ok"
+    assert trace.sandbox_mode == "local_isolated"
+    assert len(trace.steps) >= 4
+    assert "Found key=16 at index=4" in trace.stdout
+
+    has_live_vars = False
+    flags_seen = set()
+    for st in trace.steps:
+        for frame in st.ram.stack_frames:
+            if {"low", "mid", "high"}.issubset(frame.variables.keys()):
+                has_live_vars = True
+        if st.cpu.flags.LT:
+            flags_seen.add("LT")
+        if st.cpu.flags.ZF:
+            flags_seen.add("ZF")
+    assert has_live_vars
+    assert "LT" in flags_seen and "ZF" in flags_seen
+
+
+def test_stack_and_queue_simulator() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/stack-queue-sim").json())
+    resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"ops": ["push:10", "push:25", "pop", "enqueue:7"]},
+            "mode": "local",
+        },
+    )
+    assert resp.status_code == 200
+    trace = ExecutionTraceResponse.model_validate(resp.json())
+    assert trace.status == "ok"
+    assert "Final stack=[10] queue=[7]" in trace.stdout
+    assert any(st.ram.heap_blocks for st in trace.steps)
+
+
+def test_c_malloc_realloc_free_acceptance() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/c-dynamic-memory").json())
+    resp = client.post(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": preset.default_inputs,
+        },
+    )
+    assert resp.status_code == 200
+    trace = ExecutionTraceResponse.model_validate(resp.json())
+    assert trace.status == "ok"
+    assert trace.sandbox_mode == "c_vm"
+    assert len(trace.steps) >= 6
+
+    all_blocks = [blk for st in trace.steps for blk in st.ram.heap_blocks]
+    assert all(int(blk.addr, 16) >= 0x1000 for blk in all_blocks)
+    statuses = {blk.status for blk in all_blocks}
+    assert {"allocated", "freed", "reallocated", "leaked"}.issubset(statuses)
+    assert any(st.event == "free" and st.ram.fragmentation_pct > 0 for st in trace.steps)
+    assert any(
+        var.points_to and var.points_to.startswith("0x1")
+        for st in trace.steps
+        for fr in st.ram.stack_frames
+        for var in fr.variables.values()
+    )
+
+
+def test_c_interactive_heap_ops_override() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/c-dynamic-memory").json())
+    resp = client.post(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {
+                "heap_ops": [
+                    {"op": "malloc", "id": "a", "bytes": 32},
+                    {"op": "malloc", "id": "b", "bytes": 64},
+                    {"op": "free", "id": "a"},
+                    {"op": "malloc", "id": "c", "bytes": 16},
+                    {"op": "free", "id": "b"},
+                    {"op": "free", "id": "c"},
+                ]
+            },
+        },
+    )
+    assert resp.status_code == 200
+    trace = ExecutionTraceResponse.model_validate(resp.json())
+    assert trace.status == "ok"
+    final_step = trace.steps[-1]
+    assert final_step.ram.current_bytes == 0
+    assert all(b.status == "freed" for b in final_step.ram.heap_blocks)
+
+
+def test_sorting_bottleneck_comparison() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/sorting-bottleneck").json())
+
+    # Default preset ("both") completes within default max_steps=400 and flags high bottlenecks.
+    both_resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": preset.default_inputs,
+            "max_steps": 400,
+            "mode": "local",
+        },
+    )
+    both_trace = ExecutionTraceResponse.model_validate(both_resp.json())
+    assert both_trace.status == "ok"
+    assert any(b.severity == "high" for b in both_trace.bottlenecks)
+
+    # On 16 reverse-sorted numbers, O(n^2) BubbleSort executes significantly more steps than QuickSort.
+    arr = list(range(16, 0, -1))
+    bubble_resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"arr": arr, "algorithm": "bubble"},
+            "max_steps": 1200,
+            "mode": "local",
+        },
+    )
+    quick_resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"arr": arr, "algorithm": "quick"},
+            "max_steps": 1200,
+            "mode": "local",
+        },
+    )
+    bubble_trace = ExecutionTraceResponse.model_validate(bubble_resp.json())
+    quick_trace = ExecutionTraceResponse.model_validate(quick_resp.json())
+    assert bubble_trace.status == "ok"
+    assert quick_trace.status == "ok"
+    assert len(bubble_trace.steps) > len(quick_trace.steps)
+    assert any(b.severity == "high" for b in bubble_trace.bottlenecks)
+
+
+def test_multifile_order_app_execution() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/order-transaction-app").json())
+    resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": preset.default_inputs,
+            "mode": "local",
+        },
+    )
+    assert resp.status_code == 200
+    trace = ExecutionTraceResponse.model_validate(resp.json())
+    assert trace.status == "ok"
+    assert "Order ORD-1003 saved" in trace.stdout
+    seen_files = {st.file_path for st in trace.steps}
+    assert {"api.py", "auth.py", "pricing.py", "db.py"}.issubset(seen_files)
+
+
+def test_infinite_loop_safety_python_and_c() -> None:
+    py_resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [{"path": "loop.py", "content": "while True:\n    pass\n"}],
+            "entry_file": "loop.py",
+            "inputs": {},
+            "max_steps": 30,
+            "mode": "local",
+        },
+    )
+    assert py_resp.status_code == 200
+    py_trace = ExecutionTraceResponse.model_validate(py_resp.json())
+    assert py_trace.status == "timeout"
+    assert len(py_trace.steps) == 30
+
+    c_resp = client.post(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [{"path": "loop.c", "content": "int main() { while (1) { } return 0; }\n"}],
+            "entry_file": "loop.c",
+            "inputs": {},
+            "max_steps": 25,
+        },
+    )
+    assert c_resp.status_code == 200
+    c_trace = ExecutionTraceResponse.model_validate(c_resp.json())
+    assert c_trace.status == "timeout"
+    assert len(c_trace.steps) == 25
+
+
+def test_python_sandbox_blocks_dangerous_imports() -> None:
+    resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [{"path": "evil.py", "content": "import os\nprint(os.listdir('.'))\n"}],
+            "entry_file": "evil.py",
+            "inputs": {},
+            "mode": "local",
+        },
+    )
+    assert resp.status_code == 200
+    trace = ExecutionTraceResponse.model_validate(resp.json())
+    assert trace.status == "error"
+    assert "Blocked import" in trace.stderr
+
+
+def test_websocket_execute_stream() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+    frames = []
+    with client.websocket_connect("/api/ws/execute") as ws:
+        ws.send_json(
+            {
+                "language": "python",
+                "files": [f.model_dump() for f in preset.files],
+                "entry_file": preset.entry_file,
+                "inputs": {"arr": [2, 5, 8, 12, 16, 23], "key": 16},
+                "max_steps": 200,
+                "mode": "local",
+            }
+        )
+        while True:
+            msg = ws.receive_json()
+            frames.append(msg)
+            if msg["type"] in ("complete", "error"):
+                break
+
+    assert frames[0]["type"] == "started"
+    step_msgs = [f for f in frames if f["type"] == "trace_step"]
+    assert len(step_msgs) >= 4
+    assert frames[-1]["type"] == "complete"
+    completed = ExecutionTraceResponse.model_validate(frames[-1]["trace"])
+    assert completed.status == "ok"
+    assert len(completed.steps) == len(step_msgs)
+
+
+def test_export_html_and_json_acceptance() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+    html_resp = client.post(
+        "/api/export",
+        json={
+            "format": "html",
+            "title": "Binary Search Audit",
+            "graph": SAMPLE_BINARY_SEARCH_GRAPH.model_dump(),
+            "trace": SAMPLE_BINARY_SEARCH_TRACE.model_dump(),
+            "files": [f.model_dump() for f in preset.files],
+        },
+    )
+    assert html_resp.status_code == 200
+    assert "text/html" in html_resp.headers["content-type"]
+    assert "attachment;" in html_resp.headers["content-disposition"]
+    body = html_resp.text
+    assert body.lstrip().startswith("<!DOCTYPE html>")
+    assert "<svg" in body
+    assert "code-drawer" in body
+    assert "Found key=16 at index=4" in body
+
+    json_resp = client.post(
+        "/api/export",
+        json={
+            "format": "json",
+            "title": "Binary Search Audit",
+            "graph": SAMPLE_BINARY_SEARCH_GRAPH.model_dump(),
+            "trace": SAMPLE_BINARY_SEARCH_TRACE.model_dump(),
+            "files": [f.model_dump() for f in preset.files],
+        },
+    )
+    assert json_resp.status_code == 200
+    parsed = json.loads(json_resp.text)
+    assert parsed["graph"]["root_node_id"] == SAMPLE_BINARY_SEARCH_GRAPH.root_node_id
+    assert len(parsed["trace"]["steps"]) == len(SAMPLE_BINARY_SEARCH_TRACE.steps)
+
+
+def test_sample_fixtures_integrity() -> None:
+    fixtures = get_sample_fixtures()
+    assert set(fixtures.keys()) == {
+        "binary_search_graph",
+        "binary_search_trace",
+        "c_heap_graph",
+        "c_heap_trace",
+        "order_app_graph",
+        "order_app_trace",
+        "ai_chat_response",
+    }
+    assert "api.py" in SAMPLE_ORDER_APP_GRAPH.impact_map["db.save_order"].upstream
+    assert any(
+        b.status == "reallocated"
+        for st in SAMPLE_C_HEAP_TRACE.steps
+        for b in st.ram.heap_blocks
+    )
+
+
+def test_stable_node_ids_and_line_bounds() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+    sample_node_ids = {n.id for n in SAMPLE_BINARY_SEARCH_GRAPH.nodes}
+
+    # Execution without graph_nodes uses canonical AST IDs matching SAMPLE_BINARY_SEARCH_GRAPH.
+    resp_default = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"arr": [2, 5, 8, 12, 16, 23], "key": 16},
+            "mode": "local",
+        },
+    )
+    t_default = ExecutionTraceResponse.model_validate(resp_default.json())
+    assert all(st.line >= 1 and st.cpu.pc_line >= 1 for st in t_default.steps)
+    assert any(st.node_id in sample_node_ids for st in t_default.steps)
+
+    # Execution with explicit graph_nodes guarantees 100% node_id alignment.
+    resp_locked = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"arr": [2, 5, 8, 12, 16, 23], "key": 16},
+            "mode": "local",
+            "graph_nodes": [n.model_dump() for n in SAMPLE_BINARY_SEARCH_GRAPH.nodes],
+        },
+    )
+    t_locked = ExecutionTraceResponse.model_validate(resp_locked.json())
+    assert all(st.node_id in sample_node_ids for st in t_locked.steps)
+
+
+def test_websocket_invalid_payload_returns_error() -> None:
+    with client.websocket_connect("/api/ws/execute") as ws:
+        ws.send_text("{not-valid-json")
+        msg = ws.receive_json()
+        assert msg["type"] == "error"
+        assert msg["code"] == "invalid_json"
+
