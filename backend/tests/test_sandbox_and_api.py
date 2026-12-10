@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +17,7 @@ for p in (str(_PROJECT_ROOT), str(_BACKEND_ROOT)):
         sys.path.insert(0, p)
 
 from app.main import app  # noqa: E402
+from app.sandbox import docker_executor, python_tracer, runner  # noqa: E402
 from contracts.sample_fixtures import (  # noqa: E402
     SAMPLE_BINARY_SEARCH_GRAPH,
     SAMPLE_BINARY_SEARCH_TRACE,
@@ -249,19 +252,14 @@ def test_multifile_order_app_execution() -> None:
 
 
 def test_infinite_loop_safety_python_and_c() -> None:
-    py_resp = client.post(
-        "/api/execute",
-        json={
-            "language": "python",
-            "files": [{"path": "loop.py", "content": "while True:\n    pass\n"}],
-            "entry_file": "loop.py",
-            "inputs": {},
-            "max_steps": 30,
-            "mode": "local",
-        },
+    # Untrusted custom infinite loop cannot execute in local mode via API; inner tracer & C VM enforce max_steps.
+    py_trace = python_tracer.execute_python_isolated(
+        files=[CodeFile(path="loop.py", content="while True:\n    pass\n")],
+        entry_file="loop.py",
+        inputs={},
+        max_steps=30,
+        node_spans=[],
     )
-    assert py_resp.status_code == 200
-    py_trace = ExecutionTraceResponse.model_validate(py_resp.json())
     assert py_trace.status == "timeout"
     assert len(py_trace.steps) == 30
 
@@ -282,20 +280,25 @@ def test_infinite_loop_safety_python_and_c() -> None:
 
 
 def test_python_sandbox_blocks_dangerous_imports() -> None:
-    resp = client.post(
+    evil_file = CodeFile(path="evil.py", content="import os\nprint(os.listdir('.'))\n")
+    validation_err = python_tracer.validate_python_files([evil_file])
+    assert validation_err is not None and "Blocked import" in validation_err
+
+    docker_resp = client.post(
         "/api/execute",
         json={
             "language": "python",
-            "files": [{"path": "evil.py", "content": "import os\nprint(os.listdir('.'))\n"}],
+            "files": [evil_file.model_dump()],
             "entry_file": "evil.py",
             "inputs": {},
-            "mode": "local",
+            "mode": "docker",
         },
     )
-    assert resp.status_code == 200
-    trace = ExecutionTraceResponse.model_validate(resp.json())
-    assert trace.status == "error"
-    assert "Blocked import" in trace.stderr
+    assert docker_resp.status_code == 200
+    docker_trace = ExecutionTraceResponse.model_validate(docker_resp.json())
+    assert docker_trace.status == "error"
+    assert docker_trace.sandbox_mode == "docker"
+    assert "Blocked import" in docker_trace.stderr
 
 
 def test_websocket_execute_stream() -> None:
@@ -492,5 +495,322 @@ def test_analyze_multifile_and_all_languages() -> None:
         },
     ).json()
     assert len(c_l2["nodes"]) > len(c_l1["nodes"])
+
+
+def test_docker_mode_never_falls_back_when_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+
+    def forbid_host_execution(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Host execution must never be invoked when Docker mode fails")
+
+    monkeypatch.setattr(docker_executor, "check_docker_availability", lambda *a, **kw: (False, "Docker daemon stopped"))
+    monkeypatch.setattr(runner, "is_docker_available", lambda *a, **kw: False)
+    monkeypatch.setattr(runner, "execute_python_isolated", forbid_host_execution)
+
+    resp = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"arr": [2, 5, 8, 12, 16, 23], "key": 16},
+            "mode": "docker",
+        },
+    )
+    assert resp.status_code == 200
+    trace = ExecutionTraceResponse.model_validate(resp.json())
+    assert trace.status == "error"
+    assert trace.sandbox_mode == "docker"
+    assert "[DOCKER_UNAVAILABLE]" in trace.stderr
+    assert trace.steps == []
+
+    ws_frames = []
+    with client.websocket_connect("/api/ws/execute") as ws:
+        ws.send_json(
+            {
+                "language": "python",
+                "files": [f.model_dump() for f in preset.files],
+                "entry_file": preset.entry_file,
+                "inputs": {"arr": [2, 5, 8, 12, 16, 23], "key": 16},
+                "mode": "docker",
+            }
+        )
+        while True:
+            msg = ws.receive_json()
+            ws_frames.append(msg)
+            if msg["type"] in ("complete", "error"):
+                break
+    assert ws_frames[0]["type"] == "started"
+    assert ws_frames[0]["sandbox_mode"] == "docker"
+    assert ws_frames[-1]["type"] == "complete"
+    ws_trace = ExecutionTraceResponse.model_validate(ws_frames[-1]["trace"])
+    assert ws_trace.status == "error"
+    assert ws_trace.sandbox_mode == "docker"
+    assert "[DOCKER_UNAVAILABLE]" in ws_trace.stderr
+
+
+def test_docker_startup_and_container_failures_never_trigger_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+
+    def forbid_host_execution(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Host execution must never run on Docker startup/container failure")
+
+    monkeypatch.setattr(docker_executor, "check_docker_availability", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(runner, "is_docker_available", lambda *a, **kw: True)
+    monkeypatch.setattr(runner, "execute_python_isolated", forbid_host_execution)
+
+    # 1. Container startup raises OSError
+    def raise_startup(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise OSError("Cannot connect to Docker daemon socket")
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", raise_startup)
+    resp_err = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": preset.default_inputs,
+            "mode": "docker",
+        },
+    )
+    t_err = ExecutionTraceResponse.model_validate(resp_err.json())
+    assert t_err.status == "error"
+    assert t_err.sandbox_mode == "docker"
+    assert "[DOCKER_STARTUP_FAILED]" in t_err.stderr
+
+    # 2. Container exits with code 125 (daemon error)
+    def exit_125(cmd, **kwargs):  # type: ignore[no-untyped-def]
+        return subprocess.CompletedProcess(cmd, 125, stdout="", stderr="docker: Error response from daemon")
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", exit_125)
+    t_125 = ExecutionTraceResponse.model_validate(
+        client.post(
+            "/api/execute",
+            json={
+                "language": "python",
+                "files": [f.model_dump() for f in preset.files],
+                "entry_file": preset.entry_file,
+                "inputs": preset.default_inputs,
+                "mode": "docker",
+            },
+        ).json()
+    )
+    assert t_125.status == "error"
+    assert t_125.sandbox_mode == "docker"
+    assert "[DOCKER_CONTAINER_ERROR]" in t_125.stderr
+
+    # 3. Container returns malformed JSON
+    def bad_json(cmd, **kwargs):  # type: ignore[no-untyped-def]
+        return subprocess.CompletedProcess(cmd, 0, stdout="{not-json", stderr="")
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", bad_json)
+    t_json = ExecutionTraceResponse.model_validate(
+        client.post(
+            "/api/execute",
+            json={
+                "language": "python",
+                "files": [f.model_dump() for f in preset.files],
+                "entry_file": preset.entry_file,
+                "inputs": preset.default_inputs,
+                "mode": "docker",
+            },
+        ).json()
+    )
+    assert t_json.status == "error"
+    assert t_json.sandbox_mode == "docker"
+    assert "[DOCKER_INVALID_OUTPUT]" in t_json.stderr
+
+
+def test_docker_timeout_cleans_container_and_enforces_security_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+    observed_cmds: list[list[str]] = []
+
+    def forbid_host_execution(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Host execution must never run on Docker timeout")
+
+    monkeypatch.setattr(docker_executor, "check_docker_availability", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(runner, "is_docker_available", lambda *a, **kw: True)
+    monkeypatch.setattr(runner, "execute_python_isolated", forbid_host_execution)
+
+    def timeout_then_rm(cmd, **kwargs):  # type: ignore[no-untyped-def]
+        observed_cmds.append(list(cmd))
+        if cmd[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=5.0)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", timeout_then_rm)
+    t_out = ExecutionTraceResponse.model_validate(
+        client.post(
+            "/api/execute",
+            json={
+                "language": "python",
+                "files": [f.model_dump() for f in preset.files],
+                "entry_file": preset.entry_file,
+                "inputs": preset.default_inputs,
+                "mode": "docker",
+            },
+        ).json()
+    )
+    assert t_out.status == "timeout"
+    assert t_out.sandbox_mode == "docker"
+    assert "[DOCKER_TIMEOUT]" in t_out.stderr
+
+    run_cmd = observed_cmds[0]
+    assert "--network=none" in run_cmd
+    assert "--cap-drop=ALL" in run_cmd
+    assert "--security-opt=no-new-privileges:true" in run_cmd
+    assert "--memory=128m" in run_cmd
+    assert "--memory-swap=128m" in run_cmd
+    assert "--cpus=0.5" in run_cmd
+    assert "--pids-limit=64" in run_cmd
+    assert "--read-only" in run_cmd
+    assert "/tmp:rw,noexec,nosuid,nodev,size=16m" in run_cmd
+    assert "nofile=64:64" in run_cmd
+    assert "fsize=1048576:1048576" in run_cmd
+    assert observed_cmds[1][:3] == ["docker", "rm", "-f"]
+
+    # Output byte limit enforcement
+    def huge_output(cmd, **kwargs):  # type: ignore[no-untyped-def]
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="x" * (docker_executor.MAX_DOCKER_OUTPUT_BYTES + 10),
+            stderr="",
+        )
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", huge_output)
+    t_huge = ExecutionTraceResponse.model_validate(
+        client.post(
+            "/api/execute",
+            json={
+                "language": "python",
+                "files": [f.model_dump() for f in preset.files],
+                "entry_file": preset.entry_file,
+                "inputs": preset.default_inputs,
+                "mode": "docker",
+            },
+        ).json()
+    )
+    assert t_huge.status == "error"
+    assert t_huge.sandbox_mode == "docker"
+    assert "[DOCKER_OUTPUT_LIMIT]" in t_huge.stderr
+
+
+def test_untrusted_and_edited_source_never_executes_in_local_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+    edited_file = {
+        "path": preset.entry_file,
+        "content": preset.files[0].content + "\n# user edit\n",
+        "language": "python",
+    }
+    custom_file = {"path": "custom.py", "content": "x = 1 + 2\nprint(x)\n", "language": "python"}
+
+    def forbid_host_execution(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Untrusted or edited source must never execute in local mode")
+
+    monkeypatch.setattr(docker_executor, "check_docker_availability", lambda *a, **kw: (False, "No Docker daemon"))
+    monkeypatch.setattr(runner, "is_docker_available", lambda *a, **kw: False)
+    monkeypatch.setattr(runner, "execute_python_isolated", forbid_host_execution)
+
+    for source_files, entry in (([edited_file], preset.entry_file), ([custom_file], "custom.py")):
+        for requested_mode in ("local", "auto"):
+            resp = client.post(
+                "/api/execute",
+                json={
+                    "language": "python",
+                    "files": source_files,
+                    "entry_file": entry,
+                    "inputs": {},
+                    "mode": requested_mode,
+                },
+            )
+            assert resp.status_code == 200
+            trace = ExecutionTraceResponse.model_validate(resp.json())
+            assert trace.status == "error"
+            if requested_mode == "local":
+                assert "[LOCAL_EXECUTION_DENIED]" in trace.stderr
+            else:
+                assert trace.sandbox_mode == "docker"
+                assert "[DOCKER_UNAVAILABLE]" in trace.stderr
+
+
+def test_docker_binary_search_rest_and_websocket_with_container_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify full Binary Search REST + WebSocket execution under sandbox_mode='docker'."""
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+
+    monkeypatch.setattr(docker_executor, "check_docker_availability", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(runner, "is_docker_available", lambda *a, **kw: True)
+
+    real_run = subprocess.run
+
+    def simulated_container_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
+        # Execute the exact workspace harness mounted by docker_executor in python -I,
+        # returning container-emitted JSON under sandbox_mode='docker'.
+        assert cmd[:4] == ["docker", "run", "--rm", "-i"]
+        mount_arg = cmd[cmd.index("-v") + 1]
+        host_dir = mount_arg.split(":/workspace:ro")[0]
+        harness = str(Path(host_dir) / "_vector_harness.py")
+        return real_run(
+            [sys.executable, "-I", harness],
+            input=kwargs.get("input"),
+            text=True,
+            capture_output=True,
+            timeout=kwargs.get("timeout", 5.0),
+            cwd=host_dir,
+        )
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", simulated_container_run)
+
+    req_body = {
+        "language": "python",
+        "files": [f.model_dump() for f in preset.files],
+        "entry_file": preset.entry_file,
+        "inputs": {"arr": [2, 5, 8, 12, 16, 23], "key": 16},
+        "max_steps": 400,
+        "mode": "docker",
+    }
+    rest_resp = client.post("/api/execute", json=req_body)
+    assert rest_resp.status_code == 200
+    rest_trace = ExecutionTraceResponse.model_validate(rest_resp.json())
+    assert rest_trace.status == "ok"
+    assert rest_trace.sandbox_mode == "docker"
+    assert "Found key=16 at index=4" in rest_trace.stdout
+
+    ws_frames = []
+    with client.websocket_connect("/api/ws/execute") as ws:
+        ws.send_json(req_body)
+        while True:
+            msg = ws.receive_json()
+            ws_frames.append(msg)
+            if msg["type"] in ("complete", "error"):
+                break
+    assert ws_frames[0]["type"] == "started"
+    assert ws_frames[0]["sandbox_mode"] == "docker"
+    assert ws_frames[-1]["type"] == "complete"
+    ws_trace = ExecutionTraceResponse.model_validate(ws_frames[-1]["trace"])
+    assert ws_trace.status == "ok"
+    assert ws_trace.sandbox_mode == "docker"
+    assert "Found key=16 at index=4" in ws_trace.stdout
+    assert len(ws_trace.steps) == len([f for f in ws_frames if f["type"] == "trace_step"])
+
+
+def test_python_tracer_bounds_huge_stdout() -> None:
+    trace = python_tracer.execute_python_isolated(
+        files=[CodeFile(path="spam.py", content="for i in range(50):\n    print('A' * 2000)\n")],
+        entry_file="spam.py",
+        inputs={},
+        max_steps=400,
+        node_spans=[],
+    )
+    assert trace.status == "ok"
+    assert "[output truncated at 32768 chars]" in trace.stdout
+    assert len(trace.stdout) <= 33000
 
 

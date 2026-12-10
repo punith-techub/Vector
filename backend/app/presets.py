@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Sequence
 
 from contracts.schemas import CodeFile, InputFieldSchema, Preset, PresetInputSchema
 from app.sandbox.c_memory_sim import DEFAULT_C_HEAP_OPS
@@ -508,3 +508,32 @@ def list_presets() -> list[Preset]:
 
 def get_preset(preset_id: str) -> Optional[Preset]:
     return PRESETS_BY_ID.get(preset_id)
+
+
+def _norm_preset_path(path: str) -> str:
+    return path.replace("\\", "/").lstrip("./")
+
+
+def is_trusted_preset_source(
+    files: Sequence[CodeFile],
+    entry_file: str,
+    language: str,
+) -> bool:
+    """Return True only when files and entry_file exactly match an executable built-in preset."""
+    if not files or language not in ("python", "c"):
+        return False
+    norm_entry = _norm_preset_path(entry_file or files[0].path)
+    incoming_pairs = [(_norm_preset_path(f.path), f.content) for f in files]
+    if len({path for path, _ in incoming_pairs}) != len(incoming_pairs):
+        return False
+    incoming_map = dict(incoming_pairs)
+
+    for preset in PRESETS:
+        if preset.language != language or not preset.input_schema.executable:
+            continue
+        if _norm_preset_path(preset.entry_file) != norm_entry:
+            continue
+        preset_map = {_norm_preset_path(pf.path): pf.content for pf in preset.files}
+        if incoming_map == preset_map:
+            return True
+    return False

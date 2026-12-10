@@ -157,8 +157,25 @@ def run_smoke_checks(base_url: str | None = None) -> int:
         f"files_traced={sorted(files_traced)}",
     )
 
-    # 9. Infinite Loop Safety
-    r_inf = post_fn(
+    # 9. Infinite Loop Safety (C VM hits max_steps; untrusted Python fails closed without Docker)
+    r_inf_c = post_fn(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [{"path": "inf.c", "content": "int main() { while (1) { } return 0; }\n"}],
+            "entry_file": "inf.c",
+            "inputs": {},
+            "max_steps": 25,
+        },
+    )
+    inf_c_trace = ExecutionTraceResponse.model_validate(r_inf_c.json())
+    record(
+        "Infinite Loop Safety (C VM)",
+        inf_c_trace.status == "timeout" and len(inf_c_trace.steps) == 25,
+        f"status={inf_c_trace.status}, steps={len(inf_c_trace.steps)}",
+    )
+
+    r_inf_py = post_fn(
         "/api/execute",
         json={
             "language": "python",
@@ -168,12 +185,23 @@ def run_smoke_checks(base_url: str | None = None) -> int:
             "max_steps": 25,
         },
     )
-    inf_trace = ExecutionTraceResponse.model_validate(r_inf.json())
-    record(
-        "Infinite Loop Safety",
-        inf_trace.status == "timeout" and len(inf_trace.steps) == 25,
-        f"status={inf_trace.status}, steps={len(inf_trace.steps)}",
-    )
+    inf_py_trace = ExecutionTraceResponse.model_validate(r_inf_py.json())
+    if health.docker_available:
+        record(
+            "Infinite Loop Safety (Docker)",
+            inf_py_trace.status == "timeout"
+            and inf_py_trace.sandbox_mode == "docker"
+            and len(inf_py_trace.steps) == 25,
+            f"status={inf_py_trace.status}, mode={inf_py_trace.sandbox_mode}",
+        )
+    else:
+        record(
+            "Fail-Closed Untrusted Python",
+            inf_py_trace.status == "error"
+            and inf_py_trace.sandbox_mode == "docker"
+            and "[DOCKER_UNAVAILABLE]" in inf_py_trace.stderr,
+            f"status={inf_py_trace.status}, mode={inf_py_trace.sandbox_mode}",
+        )
 
     # 10. WebSocket streaming check (via TestClient when local)
     if tc is not None:

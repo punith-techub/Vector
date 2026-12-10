@@ -1,16 +1,22 @@
-import { Component, useEffect, useId, useRef, useState, type ComponentType, type ErrorInfo, type KeyboardEvent, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useId, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  Activity, Box, ChevronDown, ChevronsUpDown, CircleAlert, Code2, Cpu, Download, GitBranch,
-  Layers3, Network, Play, Search, Sparkles, SquareTerminal,
+  Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, Download, GitBranch,
+  Network, Play, Sparkles, SquareTerminal,
 } from 'lucide-react'
-import type { AbstractionLevel } from './api/client'
-import { useWorkspaceStore } from './store/useWorkspaceStore'
+import { runUnavailable, selectEditorStep, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
 import { InputTweakerPanel } from './components/controls/InputTweakerPanel'
+import { PresetSelector } from './components/controls/PresetSelector'
 import { PlaybackBar } from './components/controls/PlaybackBar'
 import { exportGraph, exportReport } from './utils/exportGraph'
 
 const modules = import.meta.glob<Record<string, unknown>>('./components/{editor,ai,hardware}/*.tsx', { eager: true })
+
+function flushEditorDrafts() {
+  const editorMod = modules['./components/editor/CodeEditorPanel.tsx']
+  const flush = editorMod?.flushPendingEdits
+  if (typeof flush === 'function') (flush as () => number)()
+}
 const tabs = [
   { id: 'source', label: 'Source', icon: Code2 },
   { id: 'assistant', label: 'Assistant', icon: Sparkles },
@@ -30,8 +36,8 @@ class PanelBoundary extends Component<{ title: string; children: ReactNode }, { 
     return { failed: true }
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('Vector panel failed to render', this.props.title, error, info.componentStack)
+  componentDidCatch() {
+    if (import.meta.env.DEV) console.error('Vector panel failed to render:', this.props.title)
   }
 
   render() {
@@ -58,36 +64,46 @@ function TeammatePanel({ folder, name, title, props }: {
 
 export default function App() {
   const workspace = useWorkspaceStore()
-  const { connect, preset, graph, trace, presets, connection, error, edited, running, analyzing,
-    files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, selectNode, selectStep,
-    editFile, run, analyze, loadPreset } = workspace
+  const { connect, preset, graph, trace, connection, running, analyzing, analysisPending,
+    files, originalFiles, activeFile, selectedNodeId, currentStepIndex, baselineTrace, selectNode, navigateToStep,
+    editFile, run, setActiveFile,
+    cancelExecution, cancelAnalysis, analysisError, executionError, traceStale } = workspace
   const [tab, setTab] = useState<Tab>('source')
   const [hardwareOpen, setHardwareOpen] = useState(false)
-  const [query, setQuery] = useState('')
   const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
+  const [transport, setTransport] = useState<'rest' | 'stream'>('rest')
   const viewport = useRef<HTMLDivElement>(null)
   const exportMenu = useRef<HTMLDetailsElement>(null)
   const tabButtons = useRef<Array<HTMLButtonElement | null>>([])
   const panelId = useId()
 
   useEffect(() => { void connect() }, [connect])
+  const retryCanvasConnection = useCallback(() => { void connect() }, [connect])
+  const openSource = useCallback(() => setTab('source'), [])
 
-  const backendReady = connection === 'connected'
+  const backendReady = connection === 'connected' || connection === 'degraded'
   const hasGraph = Boolean(graph?.nodes.length)
-  const canRun = backendReady && Boolean(preset) && !edited && !running && !analyzing &&
-    (preset?.language === 'python' || preset?.language === 'c')
-  const activeStep = trace?.steps[currentStepIndex] ?? null
+  const runReason = runUnavailable(workspace)
+  const canRun = backendReady && !runReason && !running && !analyzing
+  const activeStep = selectEditorStep(workspace)
   const selectedNode = graph?.nodes.find((node) => node.id === selectedNodeId) ?? null
-  const connectionLabel = connection === 'checking' ? 'Connecting' : backendReady ? 'Backend connected' : 'Backend offline'
+  const connectionLabel = { checking: 'Connecting', connected: 'Backend connected',
+    degraded: 'Backend degraded', offline: 'Backend offline' }[connection]
   const [folder, componentName] = panelNames[tab]
   const tabLabel = tabs.find((item) => item.id === tab)?.label ?? 'Inspector'
   const panelProps = {
     source: {
-      files, activeFile, selectedNode, activeStep, onEditCode: editFile, onCursorSelectNode: selectNode,
-      onRunSandbox: run,
-      onChangeFile: (path: string) => {
-        if (files.some((file) => file.path === path)) useWorkspaceStore.setState({ activeFile: path })
+      files, originalFiles, graph, trace, baselineTrace,
+      activeFile, selectedNode: activeStep ? null : selectedNode, activeStep, onEditCode: editFile,
+      onCursorSelectNode: (id: string) => {
+        if (!selectEditorStep(useWorkspaceStore.getState())) selectNode(id)
       },
+      onRunSandbox: () => {
+        flushEditorDrafts()
+        return run(transport)
+      },
+      onChangeFile: setActiveFile,
     },
     assistant: { graph, trace, selectedNodeId, onJumpToNode: selectNode, onApplySuggestedCode: editFile },
     bottlenecks: { bottlenecks: trace?.bottlenecks ?? [], baselineTrace, currentTrace: trace, onJumpToNode: selectNode },
@@ -108,17 +124,24 @@ export default function App() {
     if (exporting) return
     if (exportMenu.current) exportMenu.current.open = false
     setExporting(true)
-    useWorkspaceStore.setState({ error: null })
+    setExportError(null)
     try {
       if (format === 'svg' || format === 'png') {
         if (!viewport.current) return
         await exportGraph(viewport.current, format)
       } else {
-        if (!graph) return
-        await exportReport(format, graph, trace, files, preset?.title)
+        flushEditorDrafts()
+        let latest = useWorkspaceStore.getState()
+        if (latest.analysisPending) {
+          await latest.analyze()
+          latest = useWorkspaceStore.getState()
+        }
+        const exportGraphData = latest.graph ?? graph
+        if (!exportGraphData) return
+        await exportReport(format, exportGraphData, latest.trace, latest.files, latest.preset?.title)
       }
     } catch {
-      useWorkspaceStore.setState({ error: 'Graph export failed.' })
+      setExportError('Graph export failed.')
     } finally {
       setExporting(false)
     }
@@ -132,21 +155,19 @@ export default function App() {
           <span className="brand-mark"><Network size={19} aria-hidden="true" /></span>
           <span><strong>Vector</strong><small>Code, Memory &amp; CPU Workbench</small></span>
         </div>
-        <label className="preset-picker">
-          <Box size={16} aria-hidden="true" />
-          <select aria-label="Preset" value={preset?.id ?? ''} disabled={!backendReady || presets.length === 0}
-            onChange={(event) => { setQuery(''); void loadPreset(event.target.value) }}>
-            <option value="" disabled>{presets.length ? 'Select a preset' : 'No presets available'}</option>
-            {presets.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
-          </select>
-          <ChevronsUpDown size={13} aria-hidden="true" />
-        </label>
+        <PresetSelector />
         <div className="top-actions">
           <span className={'connection ' + connection} role="status"><i />{connectionLabel}</span>
-          <button className="button run-button" disabled={!canRun}
-            title={edited ? 'Execution for edited code is unavailable pending sandbox isolation' :
-              canRun ? 'Run the selected preset' : 'Requires a connected Python or C preset'}
-            onClick={() => void run()}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>
+          {backendReady && !runReason && <select className="speed" aria-label="Execution transport"
+            value={transport} disabled={running} onChange={(event) =>
+              setTransport(event.target.value === 'stream' ? 'stream' : 'rest')}>
+            <option value="rest">HTTP</option><option value="stream">WebSocket</option>
+          </select>}
+          {preset?.input_schema.executable === false ? <span className="lab-analysis-badge">Analysis only</span> :
+            <button className="button run-button" disabled={!canRun} title={runReason ??
+            (canRun ? 'Run the current workspace' : 'Wait for the current operation')}
+            onClick={() => { flushEditorDrafts(); void run(transport) }}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>}
+          {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
           {hasGraph ? <details className="export-menu" ref={exportMenu}>
             <summary className="button"><Download size={15} /> Export <ChevronDown size={13} /></summary>
             <div className="export-options">
@@ -161,39 +182,26 @@ export default function App() {
 
       <main id="workspace" className="workspace" tabIndex={-1}>
         <section className="explorer" aria-label="Graph workspace">
-          <div className="canvas-heading">
-            <div className="canvas-title"><GitBranch size={17} aria-hidden="true" /><h1>Skill Tree</h1></div>
-            <div className="canvas-actions">
-              <label className="canvas-search">
-                <Search size={15} aria-hidden="true" />
-                <input aria-label="Search graph" placeholder="Find a node" disabled={!hasGraph} value={query}
-                  onChange={(event) => setQuery(event.target.value)} />
-              </label>
-              <label className="abstraction">
-                <Layers3 size={15} aria-hidden="true" />
-                <select aria-label="Abstraction level" value={workspace.abstractionLevel} disabled={!hasGraph || analyzing}
-                  onChange={(event) => void analyze(Number(event.target.value) as AbstractionLevel)}>
-                  <option value={1}>Modules</option><option value={2}>Functions</option><option value={3}>Statements</option>
-                </select>
-              </label>
-              {hasGraph && <select className="impact" aria-label="Dependency impact" disabled={!selectedNode}
-                value={workspace.impactFilter} onChange={(event) =>
-                  useWorkspaceStore.setState({ impactFilter: event.target.value as typeof workspace.impactFilter })}>
-                <option value="off">Impact off</option><option value="upstream">Upstream</option>
-                <option value="downstream">Downstream</option><option value="both">Both</option>
-              </select>}
-            </div>
-          </div>
-          {error && <div className="notice" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</div>}
-          <SkillTreeCanvas query={query} viewport={viewport} onRetry={() => void connect()} />
-          <InputTweakerPanel />
-          <PlaybackBar />
+          {analysisError && <div className="notice" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />{analysisError}
+            {hasGraph && <button className="button" onClick={() => void workspace.analyze()}>Retry analysis</button>}
+          </div>}
+          {(executionError || exportError) && <div className="notice" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />{[executionError, exportError].filter(Boolean).join(' ')}
+          </div>}
+          {(analyzing || analysisPending) && <div className="operation-status" role="status">
+            {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
+            <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
+          </div>}
+          <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} />
+          <InputTweakerPanel transport={transport} />
+          <PlaybackBar openSource={openSource} />
           <details className="hardware" onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>
             <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>RAM &amp; CPU</small><ChevronDown size={16} /></summary>
             {hardwareOpen && <div className="hardware-body">
               <PanelBoundary title="Hardware">
                 <TeammatePanel folder="hardware" name="HardwareVizPanel" title="Hardware"
-                  props={{ trace, currentStepIndex, onSelectStep: selectStep, onJumpToNode: selectNode }} />
+                  props={{ trace, currentStepIndex, onSelectStep: navigateToStep, onJumpToNode: selectNode }} />
               </PanelBoundary>
             </div>}
           </details>
@@ -213,7 +221,7 @@ export default function App() {
           </div>
           <section className="inspector-content" role="tabpanel" id={panelId + '-panel'}
             aria-labelledby={panelId + '-' + tab} tabIndex={0}>
-            <PanelBoundary key={tab} title={tabLabel}>
+            <PanelBoundary key={tab + ':' + (preset?.id ?? '')} title={tabLabel}>
               <TeammatePanel folder={folder} name={componentName} title={tabLabel} props={panelProps[tab]} />
             </PanelBoundary>
           </section>
@@ -222,8 +230,10 @@ export default function App() {
 
       <footer className="statusbar">
         <span><GitBranch size={13} aria-hidden="true" /> {preset?.title ?? 'No preset selected'}</span>
-        <span>{trace ? 'Execution ' + trace.status : analyzing ? 'Analyzing source' :
-          backendReady ? 'API connected' : connection === 'checking' ? 'Checking API' : 'API disconnected'}</span>
+        <span>{running ? 'Executing' : traceStale ? 'Run again to refresh the trace' :
+          trace ? { ok: 'Execution completed', error: 'Execution failed', timeout: 'Execution timed out' }[trace.status] :
+          preset && runReason ? runReason : backendReady ? 'API connected' :
+            connection === 'checking' ? 'Checking API' : 'API disconnected'}</span>
       </footer>
     </div>
   )

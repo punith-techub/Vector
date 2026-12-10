@@ -1,360 +1,184 @@
-import { useId, useState } from 'react'
-import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
-import type { HeapOp, InputFieldSchema, Preset } from '../../api/client'
-import { useWorkspaceStore } from '../../store/useWorkspaceStore'
+import { useEffect, useMemo, useState } from 'react'
+import { SlidersHorizontal } from 'lucide-react'
+import type { Preset } from '../../api/contracts'
+import { runUnavailable, selectActiveStep, useWorkspaceStore } from '../../store/useWorkspaceStore'
+import { autoRunUnavailable, createInputScheduler } from './inputs/autoRun'
+import { parseInputs, structuredInputs, toStructured, validateInputs } from './inputs/inputValidation'
+import { SchemaField } from './inputs/SchemaField'
 
-export function InputTweakerPanel() {
-  const preset = useWorkspaceStore((state) => state.preset)
-  const title = useId()
-  const disclosure = (
-    <>
-      <SlidersHorizontal size={15} aria-hidden="true" /> <span id={title}>Input Lab</span>
-      {!preset && <small>Awaiting preset</small>}
-    </>
-  )
-
-  return (
-    <details className="input-lab">
-      <summary>{disclosure}</summary>
-      {preset ? <PresetInputs key={preset.id} preset={preset} /> : <p>Load a preset to view and edit its inputs.</p>}
-    </details>
-  )
+type Transport = 'rest' | 'stream'
+type Draft = { mode: 'interactive'; values: Record<string, unknown> } | { mode: 'json'; text: string }
+const orderLabels: Record<string, string> = {
+  tok_alice_pro: 'Alice · Pro (demo)', tok_bob_std: 'Bob · Standard (demo)',
+  'SKU-402': 'Product 402 (SKU-402)', 'SKU-101': 'Product 101 (SKU-101)', 'SKU-999': 'Product 999 (SKU-999)',
 }
 
-function PresetInputs({ preset }: { preset: Preset }) {
-  const inputs = useWorkspaceStore((state) => state.inputs)
-  const running = useWorkspaceStore((state) => state.running)
-  const [rawText, setRawText] = useState(() => JSON.stringify(inputs, null, 2))
-  const [statusMsg, setStatusMsg] = useState<string | null>(null)
-
-  const updateInputs = (next: Record<string, unknown>, message?: string) => {
-    useWorkspaceStore.setState({ inputs: next, error: null })
-    setRawText(JSON.stringify(next, null, 2))
-    if (message) setStatusMsg(message)
-  }
-
-  if (!preset.input_schema.executable) {
-    return (
-      <div className="input-lab-body">
+export function InputTweakerPanel({ transport = 'rest' }: { transport?: Transport }) {
+  const preset = useWorkspaceStore((state) => state.preset)
+  const pending = useWorkspaceStore((state) => state.inputDraftPending)
+  return <details className="input-lab">
+    <summary><SlidersHorizontal size={15} aria-hidden="true" /> <span>Input Lab</span>
+      <small>{pending ? 'Unapplied inputs' : preset?.input_schema.executable === false ? 'Analysis only' : preset?.title ?? 'Awaiting preset'}</small>
+    </summary>
+    {preset ? preset.input_schema.executable === false
+      ? <div className="lab-analysis">
+        <h3>Explore the source and architecture</h3>
         <p>{preset.description}</p>
-        <p className="input-note">Analysis-only preset ({preset.language.toUpperCase()}) — inspect the multi-language Skill Tree above or export to SVG/PNG/HTML.</p>
+        <ul>{preset.files.map((file) => <li key={file.path}><code>{file.path}</code></li>)}</ul>
+        <p>Use the graph and source inspector to explore dependencies and the impact of a change.</p>
       </div>
-    )
+      : <PresetInputs key={preset.id} preset={preset} transport={transport} />
+      : <p>Load a preset to view and edit its inputs.</p>}
+  </details>
+}
+
+function Lesson({ preset }: { preset: Preset }) {
+  switch (preset.id) {
+    case 'binary-search-lab': return <p className="lab-hint">Search a sorted array. Repeated values can return any matching index.</p>
+    case 'stack-queue-sim': return <p className="lab-hint">Stacks remove the last item added (LIFO). Queues remove the first (FIFO). Try removing items from an empty structure.</p>
+    case 'c-dynamic-memory': return <p className="lab-hint">Simulated C heap and CPU model. The 4,096-byte virtual heap aligns blocks to 8 bytes. malloc reserves bytes, calloc initializes elements to zero, realloc resizes a block, and free releases it. Oversized requests can demonstrate allocation failure.</p>
+    case 'sorting-bottleneck': return <p className="lab-hint">Try unsorted values with either algorithm or both. A trace records up to 400 steps.</p>
+    case 'order-transaction-app': return <p className="lab-hint">Choose a demo customer and product, then enter the quantity and an optional coupon. The tokens are built-in demonstration values.</p>
+    default: return null
+  }
+}
+
+function StackSnapshot() {
+  const step = useWorkspaceStore(selectActiveStep)
+  const frames = step?.ram.stack_frames
+  return <div className="lab-snapshot"><strong>Recorded at the selected step</strong>
+    {['stack', 'queue'].map((name) => {
+      const snapshot = frames?.find((frame) => frame.variables[name] !== undefined)?.variables[name]?.value
+      return <span key={name}>{name === 'stack' ? 'Stack' : 'Queue'} <code>
+        {Array.isArray(snapshot) ? JSON.stringify(snapshot) : typeof snapshot === 'string' && snapshot.startsWith('deque(')
+          ? snapshot : 'Unavailable'}
+      </code></span>
+    })}
+  </div>
+}
+
+// The published health schema does not attest to fail-closed execution or cancellation.
+function autoRunVerified(): boolean { return false }
+
+function PresetInputs({ preset, transport }: { preset: Preset; transport: Transport }) {
+  const inputs = useWorkspaceStore((state) => state.inputs)
+  const setPending = useWorkspaceStore((state) => state.setInputDraftPending)
+  const applyInputDraft = useWorkspaceStore((state) => state.applyInputDraft)
+  const resetInputs = useWorkspaceStore((state) => state.resetInputs)
+  const [mode, setMode] = useState<Draft['mode']>('interactive')
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [feedback, setFeedback] = useState('')
+  const [auto, setAuto] = useState(false)
+  const safeAuto = autoRunVerified()
+  const enabledAuto = safeAuto && auto
+  const scheduler = useMemo(() => createInputScheduler({
+    eligible: (revision) => {
+      const state = useWorkspaceStore.getState()
+      return enabledAuto && state.workspaceRevision === revision && state.preset?.id === preset.id &&
+        !state.running && !state.analyzing && !state.analysisPending && !runUnavailable(state)
+    },
+    execute: async () => {
+      const { run } = useWorkspaceStore.getState()
+      await run(transport)
+      return !!useWorkspaceStore.getState().trace
+    },
+  }), [enabledAuto, preset.id, transport])
+  useEffect(() => () => scheduler.cancel(), [scheduler])
+
+  const structured = draft?.mode === 'interactive' ? draft.values : toStructured(preset, inputs)
+  const raw = draft?.mode === 'json' ? draft.text : JSON.stringify(inputs, null, 2)
+  const rawValue = mode === 'json' ? parseInputs(raw) : undefined
+  const validation = mode === 'interactive' ? structuredInputs(preset, structured) : rawValue === undefined
+    ? { inputs: null, errors: { '': 'Enter valid JSON.' } as Record<string, string> }
+    : validateInputs(preset, rawValue)
+
+  function update(next: Draft) {
+    scheduler.cancel()
+    setPending(preset.id, true)
+    setDraft(next)
+    setFeedback('')
   }
 
-  return (
-    <div className="input-lab-body">
-      <p>{preset.description}</p>
-      {preset.input_schema.fields.length > 0 && (
-        <div className="input-fields">
-          {preset.input_schema.fields.map((field) => (
-            <SchemaFieldControl
-              key={field.name}
-              field={field}
-              value={inputs[field.name]}
-              disabled={running}
-              onChange={(val) => updateInputs({ ...inputs, [field.name]: val }, `Updated ${field.label}`)}
-            />
-          ))}
-        </div>
-      )}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault()
-          const field = event.currentTarget.elements.namedItem('inputs')
-          if (!(field instanceof HTMLTextAreaElement)) return
-          try {
-            const value: unknown = JSON.parse(field.value)
-            if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error()
-            updateInputs(value as Record<string, unknown>, 'Applied JSON inputs')
-            field.setCustomValidity('')
-          } catch {
-            field.setCustomValidity('Enter a valid JSON object.')
-            field.reportValidity()
-          }
-        }}
-      >
-        <label>
-          Preset inputs (JSON)
-          <textarea
-            name="inputs"
-            rows={4}
-            spellCheck={false}
-            value={rawText}
-            onChange={(event) => {
-              event.target.setCustomValidity('')
-              setRawText(event.target.value)
-              setStatusMsg(null)
-            }}
-          />
+  function changeMode(next: Draft['mode']) {
+    if (next === mode) return
+    if (draft && !validation.inputs) {
+      setFeedback('Correct the errors or discard the draft before switching.')
+      return
+    }
+    if (draft && validation.inputs) {
+      setDraft(next === 'json'
+        ? { mode: next, text: JSON.stringify(validation.inputs, null, 2) }
+        : { mode: next, values: toStructured(preset, validation.inputs) })
+    }
+    setMode(next)
+    setFeedback('')
+  }
+
+  return <form className="lab-form" onSubmit={(event) => {
+    event.preventDefault()
+    if (!draft || !validation.inputs) return
+    const before = useWorkspaceStore.getState().workspaceRevision
+    const result = applyInputDraft(preset.id, validation.inputs)
+    if (!result.inputs) return
+    setDraft(null)
+    setFeedback('Inputs applied.')
+    const after = useWorkspaceStore.getState().workspaceRevision
+    if (before !== after) scheduler.schedule(after)
+  }}>
+    <div className="lab-scroll" tabIndex={0} role="region" aria-label="Input controls">
+      <div className="lab-intro">
+        <p><strong>{preset.category}</strong> · {preset.language.toUpperCase()} · Executable preset</p>
+        <p>{preset.description}</p>
+        <Lesson preset={preset} />
+      </div>
+      <div className="lab-mode" role="group" aria-label="Input editing mode">
+        <button type="button" className="button" aria-pressed={mode === 'interactive'} onClick={() => changeMode('interactive')}>Interactive controls</button>
+        <button type="button" className="button" aria-pressed={mode === 'json'} onClick={() => changeMode('json')}>Advanced JSON</button>
+      </div>
+      {mode === 'interactive' ? <div className="lab-fields">
+        {preset.input_schema.fields.map((field) => <SchemaField key={field.name} field={field}
+          value={structured[field.name]} error={validation.errors[field.name]}
+          optionLabels={preset.id === 'order-transaction-app' ? orderLabels : undefined}
+          onChange={(value) => update({ mode: 'interactive', values: { ...structured, [field.name]: value } })} />)}
+      </div> : <>
+        <label>Preset inputs (JSON)
+          <textarea spellCheck={false} rows={6} value={raw} aria-invalid={!validation.inputs}
+            onChange={(event) => update({ mode: 'json', text: event.target.value })} />
         </label>
         <div className="input-actions">
-          <button className="button" type="submit" disabled={running}>
-            Apply inputs
-          </button>
-          <button
-            className="button"
-            type="button"
-            disabled={running}
-            onClick={() => updateInputs(preset.default_inputs, 'Reset to defaults')}
-          >
-            Reset defaults
-          </button>
-          {statusMsg && <small>{statusMsg}</small>}
+          <button type="button" className="button" disabled={rawValue === undefined}
+            onClick={() => update({ mode: 'json', text: JSON.stringify(rawValue, null, 2) })}>Format JSON</button>
+          <button type="button" className="button"
+            onClick={() => setFeedback(validation.inputs ? 'JSON matches the input schema.' : 'Correct the JSON errors shown below.')}>Validate JSON</button>
         </div>
-      </form>
+        {Object.entries(validation.errors).filter(([name]) => name !== '').map(([name, error]) =>
+          <p className="lab-error" role="alert" key={name}>{name}: {error}</p>)}
+      </>}
+      {validation.errors[''] && <p className="lab-error" role="alert">{validation.errors['']}</p>}
+      {preset.id === 'stack-queue-sim' && <StackSnapshot />}
     </div>
-  )
-}
-
-function SchemaFieldControl({
-  field,
-  value,
-  disabled,
-  onChange,
-}: {
-  field: InputFieldSchema
-  value: unknown
-  disabled: boolean
-  onChange: (next: unknown) => void
-}) {
-  const [draftNum, setDraftNum] = useState('42')
-  const [sqVal, setSqVal] = useState('33')
-  const [heapId, setHeapId] = useState('p5')
-  const [heapBytes, setHeapBytes] = useState('64')
-
-  if (field.widget === 'number_array') {
-    const items = Array.isArray(value) ? value.map(Number).filter((n) => !Number.isNaN(n)) : []
-    return (
-      <div className="schema-field">
-        <span className="schema-label">{field.label}</span>
-        <div className="chip-row">
-          {items.map((num, idx) => (
-            <span className="chip" key={`${idx}-${num}`}>
-              <span>{num}</span>
-              <button
-                type="button"
-                aria-label={`Remove ${num}`}
-                disabled={disabled}
-                onClick={() => onChange(items.filter((_, i) => i !== idx))}
-              >
-                <Trash2 size={11} />
-              </button>
-            </span>
-          ))}
-        </div>
-        <div className="inline-add">
-          <input
-            type="number"
-            aria-label={`Add number to ${field.label}`}
-            value={draftNum}
-            disabled={disabled}
-            onChange={(e) => setDraftNum(e.target.value)}
-          />
-          <button
-            type="button"
-            className="button"
-            disabled={disabled}
-            onClick={() => {
-              const parsed = Number(draftNum)
-              if (!Number.isNaN(parsed)) onChange([...items, parsed])
-            }}
-          >
-            <Plus size={13} /> Add
-          </button>
-        </div>
+    <div className="lab-footer">
+      <div className="input-actions">
+        <button className="button lab-apply" type="submit" disabled={!draft || !validation.inputs}>Apply inputs</button>
+        {draft && <button type="button" className="button" onClick={() => {
+          scheduler.cancel()
+          setPending(preset.id, false)
+          setDraft(null)
+          setFeedback('Draft discarded.')
+        }}>Discard draft</button>}
+        <button type="button" className="button" onClick={() => {
+          scheduler.cancel()
+          resetInputs()
+          setDraft(null)
+          setFeedback('Preset defaults restored.')
+        }}>Reset defaults</button>
       </div>
-    )
-  }
-
-  if (field.widget === 'number_slider') {
-    const num = typeof value === 'number' ? value : Number(field.min ?? 0)
-    return (
-      <label className="schema-field">
-        <span className="schema-label">
-          {field.label}: <strong className="mono">{num}</strong>
-        </span>
-        <input
-          type="range"
-          min={field.min ?? 0}
-          max={field.max ?? 100}
-          step={field.step ?? 1}
-          value={num}
-          disabled={disabled}
-          onChange={(e) => onChange(Number(e.target.value))}
-        />
-      </label>
-    )
-  }
-
-  if (field.widget === 'stack_queue_ops') {
-    const ops = Array.isArray(value) ? value.map(String) : []
-    return (
-      <div className="schema-field">
-        <span className="schema-label">{field.label}</span>
-        <div className="chip-row">
-          {ops.map((op, idx) => (
-            <span className="chip" key={`${idx}-${op}`}>
-              <span>{op}</span>
-              <button
-                type="button"
-                aria-label={`Remove ${op}`}
-                disabled={disabled}
-                onClick={() => onChange(ops.filter((_, i) => i !== idx))}
-              >
-                <Trash2 size={11} />
-              </button>
-            </span>
-          ))}
-        </div>
-        <div className="inline-add">
-          <input
-            type="text"
-            aria-label="Stack or queue value"
-            value={sqVal}
-            disabled={disabled}
-            onChange={(e) => setSqVal(e.target.value)}
-          />
-          <button type="button" className="button" disabled={disabled} onClick={() => onChange([...ops, `push:${sqVal || '0'}`])}>
-            Push
-          </button>
-          <button type="button" className="button" disabled={disabled} onClick={() => onChange([...ops, 'pop'])}>
-            Pop
-          </button>
-          <button type="button" className="button" disabled={disabled} onClick={() => onChange([...ops, `enqueue:${sqVal || '0'}`])}>
-            Enqueue
-          </button>
-          <button type="button" className="button" disabled={disabled} onClick={() => onChange([...ops, 'dequeue'])}>
-            Dequeue
-          </button>
-        </div>
+      <div className="lab-mode-execution">
+        <label className="lab-check"><input type="checkbox" aria-label="Auto-run" checked={enabledAuto} disabled={!safeAuto}
+          onChange={(event) => setAuto(event.target.checked)} /> Auto-run</label>
+        <span>{safeAuto ? 'Runs after valid inputs are applied.' : autoRunUnavailable}</span>
       </div>
-    )
-  }
-
-  if (field.widget === 'heap_ops') {
-    const ops = Array.isArray(value) ? (value as HeapOp[]) : []
-    const safeBytes = Math.max(8, Number(heapBytes) || 64)
-    const safeId = heapId.trim() || 'p5'
-    return (
-      <div className="schema-field">
-        <span className="schema-label">{field.label}</span>
-        <div className="chip-row">
-          {ops.map((op, idx) => (
-            <span className="chip" key={`${idx}-${op.op}-${op.id}`}>
-              <span>
-                {op.op === 'malloc' || op.op === 'realloc'
-                  ? `${op.op}(${op.id}, ${op.bytes}B)`
-                  : op.op === 'calloc'
-                    ? `calloc(${op.id}, ${op.count}x${op.elem_bytes}B)`
-                    : `free(${op.id})`}
-              </span>
-              <button
-                type="button"
-                aria-label={`Remove heap op ${idx + 1}`}
-                disabled={disabled}
-                onClick={() => onChange(ops.filter((_, i) => i !== idx))}
-              >
-                <Trash2 size={11} />
-              </button>
-            </span>
-          ))}
-        </div>
-        <div className="inline-add">
-          <input
-            type="text"
-            aria-label="Pointer ID"
-            placeholder="ptr id"
-            value={heapId}
-            disabled={disabled}
-            onChange={(e) => setHeapId(e.target.value)}
-            style={{ width: 68 }}
-          />
-          <input
-            type="number"
-            aria-label="Bytes"
-            value={heapBytes}
-            disabled={disabled}
-            onChange={(e) => setHeapBytes(e.target.value)}
-            style={{ width: 76 }}
-          />
-          <button
-            type="button"
-            className="button"
-            disabled={disabled}
-            onClick={() => onChange([...ops, { op: 'malloc', id: safeId, bytes: safeBytes }])}
-          >
-            malloc
-          </button>
-          <button
-            type="button"
-            className="button"
-            disabled={disabled}
-            onClick={() => onChange([...ops, { op: 'realloc', id: safeId, bytes: safeBytes }])}
-          >
-            realloc
-          </button>
-          <button
-            type="button"
-            className="button"
-            disabled={disabled}
-            onClick={() => onChange([...ops, { op: 'free', id: safeId }])}
-          >
-            free
-          </button>
-        </div>
-      </div>
-    )
-  }
-
-  if (field.widget === 'select' && field.options?.length) {
-    return (
-      <label className="schema-field">
-        <span className="schema-label">{field.label}</span>
-        <select
-          className="schema-input"
-          value={String(value ?? field.options[0])}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-        >
-          {field.options.map((opt) => (
-            <option key={opt} value={opt}>
-              {opt}
-            </option>
-          ))}
-        </select>
-      </label>
-    )
-  }
-
-  if (field.widget === 'number') {
-    return (
-      <label className="schema-field">
-        <span className="schema-label">{field.label}</span>
-        <input
-          className="schema-input"
-          type="number"
-          min={field.min ?? undefined}
-          max={field.max ?? undefined}
-          step={field.step ?? 1}
-          value={Number(value ?? 1)}
-          disabled={disabled}
-          onChange={(e) => onChange(Number(e.target.value))}
-        />
-      </label>
-    )
-  }
-
-  return (
-    <label className="schema-field">
-      <span className="schema-label">{field.label}</span>
-      <input
-        className="schema-input"
-        type="text"
-        value={String(value ?? '')}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    </label>
-  )
+      <div className="lab-feedback" role="status">{feedback || (draft ? 'Apply or discard the draft before running.' : '')}</div>
+    </div>
+  </form>
 }

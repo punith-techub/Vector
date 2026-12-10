@@ -8,40 +8,24 @@ Unlike static flowchart generators (Mermaid / GitDiagram), passive videos, or ta
 
 ---
 
-## 1. What This Merge & Integration Commit Does (and Why)
+## 1. Local Multi-Branch Integration (`Punith` + `Jeevan` + `Shashank`)
 
-### Why This Was Done
-Development in `VECTOR` was split across zero-overlap team branches per the Phase-1 blueprint (`Roles_Phase-1.pdf`):
-- **`Punith` (`8055f87`)** — Frozen shared contracts (`contracts/`), FastAPI gateway (`backend/app/main.py`), 6 interactive presets (`presets.py`), safe Python Docker/local isolated tracer, Tree-sitter C 4096-byte virtual heap & CPU VM, bottleneck profiler, live WebSocket execution stream (`WS /api/ws/execute`), interactive HTML/JSON export (`POST /api/export`), and `scripts/verify_phase1.py`.
-- **`Jeevan` (`316889f`)** — React 18 + Vite + TypeScript + Tailwind dark workbench (`frontend/`), Zustand state store, `@xyflow/react` + Dagre progressive Skill-Tree canvas (`SkillTreeCanvas`, `SkillNode`), glowing animated `FlowingEdge`, `InputTweakerPanel`, `PlaybackBar`, SVG/PNG export utilities, and Vitest suite.
+### Merged Contributions
+- **`Punith`** — Frozen shared contracts (`contracts/`), FastAPI gateway (`backend/app/main.py`), 6 interactive presets (`presets.py`), fail-closed Python Docker & trusted preset `local_isolated` sandbox, Tree-sitter C 4096-byte virtual heap & CPU VM, bottleneck profiler, live WebSocket execution stream (`WS /api/ws/execute`), interactive HTML/JSON export (`POST /api/export`), and `scripts/verify_phase1.py`.
+- **`Jeevan` (`1eccab5`)** — React 18 + Vite + TypeScript + Tailwind workbench (`frontend/`), hardened Zustand workspace store, `@xyflow/react` + Dagre progressive Skill-Tree canvas (`SkillTreeCanvas`, `CanvasToolbar`, `SkillNode`), glowing animated `FlowingEdge`, schema-driven Input Lab (`InputTweakerPanel`, `SchemaField`, `inputValidation`), synchronized playback controls & timeline (`PlaybackBar`, `ExecutionDetails`, `playbackClock`), WebSocket/REST execution streaming, and 79 Vitest canvas/store/lab/playback tests.
+- **`Shashank` (`4f6002f`)** — Bidirectional Monaco editor (`CodeEditorPanel`, `FileTabBar`, `CodeDiffModal`), pending-edit flush & debounce coordination (`pendingEdits.ts`, `workspaceBridge.ts`), anti-hallucination context packer & Gemini Smart AI services (`backend/app/ai/*`, `backend/app/routes/ai.py`), `AIChatPanel`, `BottleneckPanel`, `ImpactSummaryCard`, 22 AI backend tests, and 30 frontend editor/AI tests.
 
-Both branches passed their isolated unit tests independently, **but integrating them cleanly on `main` and running a live full-stack smoke test exposed critical integration gaps** (especially because `Eshan` and `Shashank` tracks have not merged yet):
-
-1. **`POST /api/analyze` returned `404 Not Found` on every preset selection**: `frontend` calls `POST /api/analyze` whenever a user picks a preset or changes abstraction levels (`1=Modules`, `2=Functions`, `3=Statements`). Because `backend/app/routes/analyze.py` (Eshan's track) is not merged yet, selecting any preset failed in the live browser with `"Analysis could not be loaded."`
-2. **Provisional frontend types & hardcoded `mode: 'docker'`**: `frontend/src/api/client.ts` used provisional duplicate types instead of `contracts/types.ts`, hardcoded `mode: 'docker'` on `/api/execute`, and did not forward `graph_nodes` to lock trace step `node_id`s to the rendered Skill Tree.
-3. **Interactive HTML & JSON exports were disabled in the UI**: `App.tsx` still had `<button disabled>Interactive HTML</button>` even though `POST /api/export` was already implemented in `backend/app/routes/export.py`.
-4. **Collapsed nested nodes hidden during Playback**: Stepping through execution traces into nested loops/branches (`while`, `if`, `malloc`) did not auto-expand collapsed parent nodes, hiding the active node and `FlowingEdge` animation.
-5. **Input Lab was raw JSON only**: `InputTweakerPanel.tsx` did not yet render interactive per-preset schema widgets (`number_array`, `number_slider`, `stack_queue_ops`, `heap_ops`, `select`, `number`, `string`) declared in `preset.input_schema`.
-6. **Missing favicon caused a browser console `404` on `/favicon.ico`**, and Vite needed `server.fs.allow: ['..']` to import canonical types directly from `../contracts/types.ts`.
-
-### How Every Issue Was Resolved (Zero-Conflict Integration)
-- **Guarded Multi-Language Fallback Analyzer (`backend/app/sandbox/fallback_analyzer.py` + `backend/app/main.py`)**:
-  - Added a deterministic AST / Tree-sitter + NetworkX analyzer under Punith's `backend/app/sandbox/` namespace (leaving `backend/app/analyzer/` and `backend/app/routes/analyze.py` completely untouched so Eshan's branch will merge with zero Git conflicts and auto-override via `try/except ImportError` in `main.py`).
-  - Supports **all 5 languages** (Python `ast`, C `tree-sitter-c`, Java `tree-sitter-java`, FORTRAN `tree-sitter-fortran`, and COBOL deterministic parser), abstraction levels `1` / `2` / `3`, cross-file `imports`/`calls`/`uses_db`/`uses_api` edges, `SemanticGroup` clusters, and NetworkX `impact_map` (`ancestors` / `descendants`).
-  - Wired `runner.py` (`resolve_graph_nodes`) to use the same canonical `make_node_id()` graph nodes so `/api/analyze` and `/api/execute` stay 100% ID-aligned.
-- **Canonical Contract Alignment (`frontend/src/api/client.ts`, `frontend/vite.config.ts`)**:
-  - Replaced provisional types in `client.ts` with canonical imports from `../../../contracts/types.ts` (allowing `../` in `vite.config.ts`).
-  - Updated `api.execute` to use `mode: 'auto'` (Docker when available, transparent `local_isolated` / `c_vm` fallback otherwise) and pass `graph_nodes` for strict node-ID locking.
-  - Added `api.exportReport` calling `POST /api/export`.
-- **Live Interactive HTML & JSON Export (`frontend/src/utils/exportGraph.ts`, `frontend/src/App.tsx`)**:
-  - Enabled **Interactive HTML** (`vector.html`) and **Download JSON** (`vector.json`) alongside client-side **Download SVG** (`vector.svg`) and **Download PNG** (`vector.png`), closing the export dropdown automatically after selection.
-- **Auto-Expanding Playback & Live Telemetry (`frontend/src/store/useWorkspaceStore.ts`, `SkillTreeCanvas.tsx`, `PlaybackBar.tsx`)**:
-  - `selectStep()` now auto-expands collapsed ancestor nodes so active executing nodes and `FlowingEdge` traveling light beads remain visible as execution enters loops and branches.
-  - Added live step telemetry pills (`L<line> · <CPU stage> · <RAM bytes> · <frag%>`) and Before/After delta badges (`Δ steps · Δ RAM`) in `PlaybackBar.tsx`, plus active-step node glow in `SkillTreeCanvas.tsx`.
-- **Schema-Driven Input Lab (`frontend/src/components/controls/InputTweakerPanel.tsx`)**:
-  - Added interactive controls for every preset widget (`number_array` chips, `number_slider`, `stack_queue_ops` Push/Pop/Enqueue/Dequeue buttons, `heap_ops` `malloc`/`realloc`/`free` controls, `select`, `number`, `string`) synchronized with the Raw JSON editor and Reset Defaults button.
-- **Zero-Error Static Assets (`frontend/index.html`)**:
-  - Added an inline SVG favicon so Chromium logs zero 404 console errors.
+### Fail-Closed Sandbox & Integration Guarantees
+- **Fail-Closed Docker Sandbox (`backend/app/sandbox/docker_executor.py`, `runner.py`, `python_tracer.py`, `presets.py`)**:
+  - `mode: "docker"` **never** falls back to host subprocess execution (`execute_python_isolated`); unavailable Docker, startup errors, non-zero container exit, timeouts, or output-limit violations return structured `ExecutionTraceResponse(status="error"|"timeout", sandbox_mode="docker")` errors over both REST and WebSocket.
+  - **Untrusted or edited Python source** (`not is_trusted_preset_source(...)`) never executes in `local_isolated` mode (rejected under `mode: "local"`, routed strictly to fail-closed Docker under `mode: "auto"`). Unmodified built-in Python presets can run locally via `mode: "auto"` when Docker is absent, while edited Python requires Docker.
+  - Docker container runs enforce `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, non-root `--user 1001:1001`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m`, `--memory=128m --memory-swap=128m`, `--cpus=0.5`, `--pids-limit=64`, `--ulimit nofile=64:64`, `--ulimit fsize=1048576:1048576`, execution timeout with container cleanup, and stdout/stderr size limits.
+- **Editor ↔ Workspace Synchronization (`frontend/src/App.tsx`, `useWorkspaceStore.ts`)**:
+  - `App.tsx` and `useWorkspaceStore.ts` invoke `flushPendingEdits()` before `Run Sandbox`, `analyze()`, and `Interactive HTML`/`JSON` exports, and resolve pending analysis debounces synchronously inside `run()` so edits are never stale or silently dropped.
+  - `CodeEditorPanel` receives `graph`, `trace`, `baselineTrace`, and `originalFiles` directly alongside `workspaceBridge.ts`.
+- **Canonical Contracts & Exports (`contracts/types.ts`, `frontend/src/api/contracts.ts`, `utils/exportGraph.ts`)**:
+  - `frontend/src/api/contracts.ts` re-exports canonical types from `contracts/types.ts` aligned with nullable JSON fields from `contracts/schemas.py`.
+  - All 4 exports (`SVG`, `PNG`, `Interactive HTML`, `JSON`) and all Inspector tabs (`Source`, `Assistant`, `Bottlenecks`) are live and wired.
 
 ---
 
@@ -58,10 +42,10 @@ Vector automatically parses source code into a navigable Skill Tree, computes up
 | `order-transaction-app` | Python (4 files) | `api.py`, `auth.py`, `pricing.py`, `db.py` | Multi-file workflow showing cross-file `imports`, `calls`, and SQLite `uses_db` edges plus upstream/downstream impact highlighting. |
 | `enterprise-multilang` | Java / COBOL / FORTRAN | `OrderService.java`, `payroll.cob`, `matrix.f90` | Multi-language AST/paragraph/subroutine/SQL sink analysis proving extensible language architecture (`executable: false`). |
 
-### Guarded Auto-Wiring for Upcoming Team Tracks
-`backend/app/main.py` and `frontend/src/App.tsx` preserve clean auto-wiring boundaries so remaining Phase-1 tracks drop in without conflicts:
+### Guarded Auto-Wiring for Remaining Team Tracks
+`backend/app/main.py` and `frontend/src/App.tsx` preserve clean auto-wiring boundaries:
 - **`Eshan` (Static Analyzer & Hardware UI)**: Drop `backend/app/routes/analyze.py` + `backend/app/analyzer/` to replace the fallback analyzer automatically; drop `frontend/src/components/hardware/HardwareVizPanel.tsx` to replace the `"Hardware unavailable"` drawer card via Vite `import.meta.glob`.
-- **`Shashank` (Monaco Sync & Gemini AI)**: Drop `backend/app/routes/ai.py` + `backend/app/ai/` to auto-mount `/api/ai/*` routes; drop `frontend/src/components/editor/CodeEditorPanel.tsx` and `frontend/src/components/ai/{AIChatPanel,BottleneckPanel}.tsx` to light up the Inspector tabs automatically.
+- **`Shashank` (Integrated)**: `backend/app/routes/ai.py` + `backend/app/ai/` and `frontend/src/components/{editor,ai}/` are merged and wired on `main`.
 
 ---
 
@@ -210,7 +194,7 @@ Run all automated verification checks from `VECTOR/`:
 cd backend
 python -m pytest tests/ -v
 ```
-Covers health/CORS, 6-preset catalog, Binary Search trace + CPU flags, Stack & Queue simulator, C virtual heap `0x1000+` (`malloc`/`realloc`/`free`/fragmentation/leaks), BubbleSort vs QuickSort bottleneck ranking, 4-file Order App execution, Python/C infinite-loop `max_steps` safety, blocked unsafe Python imports, WebSocket streaming + invalid payload handling, HTML/JSON export, sample fixtures, stable node IDs, and multi-language `/api/analyze` + `/api/analyze/impact`.
+Covers health/CORS, 6-preset catalog, Binary Search trace + CPU flags, Stack & Queue simulator, C virtual heap `0x1000+` (`malloc`/`realloc`/`free`/fragmentation/leaks), BubbleSort vs QuickSort bottleneck ranking, 4-file Order App execution, fail-closed Docker sandbox & container security limits, untrusted/edited local-mode rejection, Binary Search Docker REST/WS flow, Python/C infinite-loop `max_steps` safety, blocked unsafe Python imports, WebSocket streaming, HTML/JSON export, sample fixtures, stable node IDs, multi-language `/api/analyze`, and Shashank's AI context packer / Gemini fallback / citation grounding / diff explainer tests.
 
 ### End-to-End Phase-1 Smoke Runner
 ```powershell
@@ -231,17 +215,5 @@ npm run build
 
 ## 8. Git Branch Topology on `main`
 
-```text
-*   (HEAD -> main) unify branding to Vector across full repository
-*   a375b8e feat(integration): resolve merged Punith + Jeevan issues and add full README
-*   d83d905 Merge branch 'Jeevan' into main
-|\
-| * 316889f (origin/Jeevan, Jeevan) Jeevan frontend workbench foundation
-* | 58d477b Merge branch 'Punith' into main
-|\ \
-| |/
-|/|
-| * 8055f87 (origin/Punith, Punith) Punith contracts, FastAPI gateway, sandbox, export & verification
-|/
-* 5f224ef (origin/main, origin/HEAD) Initial commit
-```
+- **`main`** — Local integration of `Punith` + `Shashank` (`4f6002f`) + `Jeevan` (`1eccab5`) + fail-closed Docker sandbox hardening and editor/workspace synchronization.
+- **`Eshan`** — Tracked on `origin/Eshan` (ready for drop-in merge via guarded `analyze.py` and `HardwareVizPanel.tsx` boundaries).

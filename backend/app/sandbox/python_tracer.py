@@ -154,6 +154,34 @@ HARNESS_SCRIPT = textwrap.dedent(
     class _StepLimitReached(BaseException):
         pass
 
+    MAX_USER_OUTPUT_CHARS = 32768
+
+    class _BoundedStringIO(io.StringIO):
+        def __init__(self, limit=MAX_USER_OUTPUT_CHARS):
+            super().__init__()
+            self._limit = limit
+            self._written = 0
+            self._truncated = False
+
+        def write(self, s):
+            if not isinstance(s, str):
+                s = str(s)
+            if self._truncated:
+                return 0
+            remaining = self._limit - self._written
+            if remaining <= 0:
+                self._truncated = True
+                super().write("\n...[output truncated at 32768 chars]")
+                return 0
+            if len(s) > remaining:
+                self._truncated = True
+                super().write(s[:remaining])
+                super().write("\n...[output truncated at 32768 chars]")
+                self._written = self._limit
+                return remaining
+            self._written += len(s)
+            return super().write(s)
+
     _STAGES = ("FETCH", "DECODE", "EXECUTE", "MEMORY", "WRITEBACK")
     _KIND_PRIORITY = {
         "statement": 0,
@@ -308,6 +336,7 @@ HARNESS_SCRIPT = textwrap.dedent(
         entry_file = _norm(req["entry_file"])
         inputs = req.get("inputs", {})
         max_steps = int(req.get("max_steps", 400))
+        max_wall_sec = float(req.get("max_wall_sec", 4.5))
         node_spans = req.get("node_spans", [])
 
         workdir = tempfile.mkdtemp(prefix="vector_py_")
@@ -386,6 +415,9 @@ HARNESS_SCRIPT = textwrap.dedent(
 
                 if len(steps) >= max_steps:
                     timed_out_reason[0] = f"Execution stopped cleanly after reaching max_steps={max_steps}"
+                    raise _StepLimitReached()
+                if (time.perf_counter() - t0) > max_wall_sec:
+                    timed_out_reason[0] = f"Execution stopped cleanly after exceeding {max_wall_sec}s limit"
                     raise _StepLimitReached()
 
                 step_idx = len(steps)
@@ -553,8 +585,8 @@ HARNESS_SCRIPT = textwrap.dedent(
                     tracer_mem_overhead[0] += (t_exit_mem - t_enter_mem)
                 last_user_ns[0] = time.perf_counter_ns()
 
-        stdout_buf = io.StringIO()
-        stderr_buf = io.StringIO()
+        stdout_buf = _BoundedStringIO()
+        stderr_buf = _BoundedStringIO()
         status = "ok"
 
         with open(entry_abs, "r", encoding="utf-8") as ef:
@@ -645,6 +677,9 @@ def build_trace_response(
     )
 
 
+MAX_LOCAL_OUTPUT_BYTES = 4 * 1024 * 1024
+
+
 def execute_python_isolated(
     files: Sequence[CodeFile],
     entry_file: str,
@@ -653,7 +688,7 @@ def execute_python_isolated(
     node_spans: list[dict[str, Any]],
     timeout_sec: float = 5.0,
 ) -> ExecutionTraceResponse:
-    """Execute Python code in an isolated temp subprocess with AST guards & tracing."""
+    """Execute trusted Python code in an isolated temp subprocess with AST guards & tracing."""
     t0 = time.perf_counter()
     validation_err = validate_python_files(files)
     if validation_err:
@@ -673,6 +708,7 @@ def execute_python_isolated(
             "entry_file": entry_file,
             "inputs": inputs,
             "max_steps": max_steps,
+            "max_wall_sec": max(0.5, float(timeout_sec) - 0.5),
             "node_spans": node_spans,
         }
     )
@@ -695,6 +731,17 @@ def execute_python_isolated(
                 status="timeout",
                 stdout="",
                 stderr=f"Execution timed out cleanly after {timeout_sec}s",
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                sandbox_mode="local_isolated",
+                steps=[],
+                bottlenecks=[],
+            )
+
+        if len(proc.stdout.encode("utf-8", errors="replace")) > MAX_LOCAL_OUTPUT_BYTES:
+            return ExecutionTraceResponse(
+                status="error",
+                stdout="",
+                stderr=f"Sandbox output exceeded {MAX_LOCAL_OUTPUT_BYTES} bytes",
                 duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
                 sandbox_mode="local_isolated",
                 steps=[],

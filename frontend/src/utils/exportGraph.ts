@@ -26,7 +26,7 @@ export async function exportReport(
   files: CodeFile[],
   title?: string,
 ) {
-  const blob = await api.exportReport({
+  const blob = await api.export({
     format,
     title: title || graph.project_id || 'Vector Report',
     graph,

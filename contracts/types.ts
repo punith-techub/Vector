@@ -79,12 +79,12 @@ export type PresetId =
 export interface CodeFile {
   path: string;
   content: string;
-  language?: LanguageName;
+  language?: LanguageName | null;
 }
 
 export interface AnalyzeRequest {
   files: CodeFile[];
-  entry_file?: string;
+  entry_file?: string | null;
   language: string;
   abstraction_level: AbstractionLevel;
 }
@@ -96,8 +96,8 @@ export interface GraphNode {
   file_path: string;
   start_line: number;
   end_line: number;
-  parent_id?: string;
-  group_id?: string;
+  parent_id?: string | null;
+  group_id?: string | null;
   complexity: number;
   summary: string;
   code_snippet: string;
@@ -108,7 +108,7 @@ export interface GraphEdge {
   source: string;
   target: string;
   kind: EdgeKind;
-  label?: string;
+  label?: string | null;
 }
 
 export interface SemanticGroup {
@@ -142,14 +142,14 @@ export interface ExecuteRequest {
   inputs: Record<string, unknown>;
   max_steps?: number;
   mode?: ExecutionModeRequest;
-  graph_nodes?: GraphNode[];
+  graph_nodes?: GraphNode[] | null;
 }
 
 export interface StackVariable {
   value: unknown;
   type: string;
   addr: string;
-  points_to?: string;
+  points_to?: string | null;
 }
 
 export interface StackFrame {
@@ -224,14 +224,14 @@ export interface ExecutionTraceResponse {
 export interface AIChatRequest {
   question: string;
   graph: CodeGraphResponse;
-  trace?: ExecutionTraceResponse;
-  selected_node_id?: string;
+  trace?: ExecutionTraceResponse | null;
+  selected_node_id?: string | null;
 }
 
 export interface Citation {
   file_path: string;
   line: number;
-  node_id?: string;
+  node_id?: string | null;
 }
 
 export interface AIChatResponse {
@@ -263,11 +263,11 @@ export interface InputFieldSchema {
   label: string;
   widget: InputWidgetType;
   description?: string;
-  min?: number;
-  max?: number;
-  step?: number;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
   options?: string[];
-  item_format?: string;
+  item_format?: string | null;
   allowed_ops?: string[];
 }
 
@@ -293,9 +293,9 @@ export interface ExportRequest {
   format: 'html' | 'json';
   title?: string;
   graph: CodeGraphResponse;
-  trace?: ExecutionTraceResponse;
+  trace?: ExecutionTraceResponse | null;
   files?: CodeFile[];
-  svg_markup?: string;
+  svg_markup?: string | null;
 }
 
 export interface HealthResponse {
@@ -305,10 +305,10 @@ export interface HealthResponse {
   sandbox_modes: SandboxMode[] | string[];
   docker_available: boolean;
   routes: {
-    analyze: boolean;
-    execute: boolean;
-    ai: boolean;
-    export: boolean;
+    analyze?: boolean;
+    execute?: boolean;
+    ai?: boolean;
+    export?: boolean;
   };
 }
 
@@ -332,7 +332,7 @@ export interface WsErrorMessage {
   type: 'error';
   message: string;
   code: string;
-  detail?: string;
+  detail?: string | null;
 }
 
 export type WsExecuteServerMessage =

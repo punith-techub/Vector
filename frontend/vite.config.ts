@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config'
 const backend = 'http://127.0.0.1:8000'
 const apiProxy: ProxyOptions = {
   target: backend,
-  proxyTimeout: 5000,
+  proxyTimeout: 25000,
   configure(proxy) {
     proxy.on('error', (_error, _request, response) => {
       if (!('writeHead' in response) || response.headersSent || response.destroyed) return
@@ -17,6 +17,9 @@ const apiProxy: ProxyOptions = {
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: { output: { manualChunks: { 'graph-layout': ['dagre'] } } },
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,

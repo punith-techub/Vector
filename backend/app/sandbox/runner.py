@@ -291,24 +291,43 @@ def resolve_graph_nodes(request: ExecuteRequest) -> list[GraphNode]:
     return _build_python_fallback_nodes(request.files)
 
 
+def _is_trusted_preset(files: Sequence[CodeFile], entry_file: str, language: str) -> bool:
+    from app.presets import is_trusted_preset_source
+
+    return is_trusted_preset_source(files, entry_file, language)
+
+
 def resolve_sandbox_mode(request: ExecuteRequest) -> SandboxMode:
-    """Predict which sandbox mode will execute this request."""
+    """Predict which sandbox mode will execute this request (fail-closed for Docker and untrusted source)."""
     if request.language == "c":
         return "c_vm"
-    if request.mode != "local" and is_docker_available():
+    if request.mode == "docker":
+        return "docker"
+    entry_file = request.entry_file or (request.files[0].path if request.files else "")
+    trusted = _is_trusted_preset(request.files, entry_file, request.language)
+    if request.mode == "local":
+        return "local_isolated"
+    if not trusted:
+        return "docker"
+    if is_docker_available():
         return "docker"
     return "local_isolated"
 
 
 def execute_code(request: ExecuteRequest) -> ExecutionTraceResponse:
-    """Synchronously execute Python or C code inside the appropriate safe sandbox."""
+    """Synchronously execute Python or C code inside the appropriate fail-closed sandbox."""
     if not request.files:
+        fallback_mode: SandboxMode = (
+            "c_vm"
+            if request.language == "c"
+            else ("docker" if request.mode == "docker" else "local_isolated")
+        )
         return ExecutionTraceResponse(
             status="error",
             stdout="",
             stderr="No source files supplied for execution",
             duration_ms=0.0,
-            sandbox_mode="c_vm" if request.language == "c" else "local_isolated",
+            sandbox_mode=fallback_mode,
             steps=[],
             bottlenecks=[],
         )
@@ -336,7 +355,43 @@ def execute_code(request: ExecuteRequest) -> ExecutionTraceResponse:
         for n in nodes
     ]
 
-    if request.mode != "local" and is_docker_available():
+    trusted = _is_trusted_preset(request.files, entry_file, request.language)
+
+    if request.mode == "local":
+        if not trusted:
+            return ExecutionTraceResponse(
+                status="error",
+                stdout="",
+                stderr=(
+                    "[LOCAL_EXECUTION_DENIED] Untrusted or edited Python source cannot execute "
+                    "through local mode; Docker isolation is required."
+                ),
+                duration_ms=0.0,
+                sandbox_mode="local_isolated",
+                steps=[],
+                bottlenecks=[],
+            )
+        return execute_python_isolated(
+            files=request.files,
+            entry_file=entry_file,
+            inputs=request.inputs,
+            max_steps=request.max_steps,
+            node_spans=node_spans,
+            timeout_sec=DEFAULT_TIMEOUT_SEC,
+        )
+
+    if request.mode == "docker" or not trusted:
+        return execute_python_docker(
+            files=request.files,
+            entry_file=entry_file,
+            inputs=request.inputs,
+            max_steps=request.max_steps,
+            node_spans=node_spans,
+            timeout_sec=DEFAULT_TIMEOUT_SEC,
+        )
+
+    # Trusted built-in Python preset under mode="auto": use Docker when available, else local_isolated.
+    if is_docker_available():
         return execute_python_docker(
             files=request.files,
             entry_file=entry_file,
