@@ -1,11 +1,12 @@
 import { Component, useCallback, useEffect, useId, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  Activity, Box, ChevronDown, ChevronsUpDown, CircleAlert, Code2, Cpu, Download, GitBranch,
+  Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, Download, GitBranch,
   Network, Play, Sparkles, SquareTerminal,
 } from 'lucide-react'
 import { runUnavailable, selectEditorStep, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
 import { InputTweakerPanel } from './components/controls/InputTweakerPanel'
+import { PresetSelector } from './components/controls/PresetSelector'
 import { PlaybackBar } from './components/controls/PlaybackBar'
 import { exportGraph } from './utils/exportGraph'
 
@@ -57,10 +58,10 @@ function TeammatePanel({ folder, name, title, props }: {
 
 export default function App() {
   const workspace = useWorkspaceStore()
-  const { connect, preset, graph, trace, presets, connection, running, analyzing, analysisPending,
+  const { connect, preset, graph, trace, connection, running, analyzing, analysisPending,
     files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, selectNode, navigateToStep,
-    editFile, run, loadPreset, setActiveFile,
-    cancelExecution, cancelAnalysis, connectionError, analysisError, executionError, traceStale } = workspace
+    editFile, run, setActiveFile,
+    cancelExecution, cancelAnalysis, analysisError, executionError, traceStale } = workspace
   const [tab, setTab] = useState<Tab>('source')
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -128,15 +129,7 @@ export default function App() {
           <span className="brand-mark"><Network size={19} aria-hidden="true" /></span>
           <span><strong>AURA CodeViz</strong><small>Vector workbench</small></span>
         </div>
-        <label className="preset-picker">
-          <Box size={16} aria-hidden="true" />
-          <select aria-label="Preset" value={preset?.id ?? ''} disabled={!backendReady || presets.length === 0}
-            onChange={(event) => void loadPreset(event.target.value)}>
-            <option value="" disabled>{presets.length ? 'Select a preset' : 'No presets available'}</option>
-            {presets.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
-          </select>
-          <ChevronsUpDown size={13} aria-hidden="true" />
-        </label>
+        <PresetSelector />
         <div className="top-actions">
           <span className={'connection ' + connection} role="status"><i />{connectionLabel}</span>
           {backendReady && !runReason && <select className="speed" aria-label="Execution transport"
@@ -144,9 +137,10 @@ export default function App() {
               setTransport(event.target.value === 'stream' ? 'stream' : 'rest')}>
             <option value="rest">HTTP</option><option value="stream">WebSocket</option>
           </select>}
-          <button className="button run-button" disabled={!canRun} title={runReason ??
+          {preset?.input_schema.executable === false ? <span className="lab-analysis-badge">Analysis only</span> :
+            <button className="button run-button" disabled={!canRun} title={runReason ??
             (canRun ? 'Run the current workspace' : 'Wait for the current operation')}
-            onClick={() => void run(transport)}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>
+            onClick={() => void run(transport)}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>}
           {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
           {hasGraph ? <details className="export-menu">
             <summary className="button"><Download size={15} /> Export <ChevronDown size={13} /></summary>
@@ -161,10 +155,6 @@ export default function App() {
 
       <main id="workspace" className="workspace" tabIndex={-1}>
         <section className="explorer" aria-label="Graph workspace">
-          {backendReady && connectionError && <div className="notice" role="alert">
-            <CircleAlert size={16} aria-hidden="true" />{connectionError}
-            <button className="button" onClick={() => void connect()}>Retry presets</button>
-          </div>}
           {analysisError && <div className="notice" role="alert">
             <CircleAlert size={16} aria-hidden="true" />{analysisError}
             {hasGraph && <button className="button" onClick={() => void workspace.analyze()}>Retry analysis</button>}
@@ -177,7 +167,7 @@ export default function App() {
             <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
           </div>}
           <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} />
-          <InputTweakerPanel />
+          <InputTweakerPanel transport={transport} />
           <PlaybackBar openSource={openSource} />
           <details className="hardware" onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>
             <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>RAM &amp; CPU</small><ChevronDown size={16} /></summary>
@@ -204,7 +194,7 @@ export default function App() {
           </div>
           <section className="inspector-content" role="tabpanel" id={panelId + '-panel'}
             aria-labelledby={panelId + '-' + tab} tabIndex={0}>
-            <PanelBoundary key={tab} title={tabLabel}>
+            <PanelBoundary key={tab + ':' + (preset?.id ?? '')} title={tabLabel}>
               <TeammatePanel folder={folder} name={componentName} title={tabLabel} props={panelProps[tab]} />
             </PanelBoundary>
           </section>

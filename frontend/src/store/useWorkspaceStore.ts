@@ -3,6 +3,7 @@ import { api, ApiError, type AbstractionLevel, type CodeFile, type CodeGraph, ty
   type HealthResponse, type Preset, type Trace, type TraceStep } from '../api/client'
 import { streamExecution } from '../api/streamExecution'
 import { indexGraph } from '../components/canvas/graphModel'
+import { validateInputs, type InputValidation } from '../components/controls/inputs/inputValidation'
 
 type Connection = 'checking' | 'connected' | 'degraded' | 'offline'
 type Impact = 'off' | 'upstream' | 'downstream' | 'both'
@@ -33,6 +34,7 @@ type State = {
   selectedNodeId: string | null
   impactFilter: Impact
   inputs: Inputs
+  inputDraftPending: boolean
   workspaceRevision: number
   sourceRevision: number
   edited: boolean
@@ -53,6 +55,8 @@ type Workspace = State & {
   loadPreset: (id: string) => Promise<void>
   setInput: (key: string, value: unknown) => void
   replaceInputs: (inputs: Inputs) => void
+  setInputDraftPending: (presetId: string, pending: boolean) => void
+  applyInputDraft: (presetId: string, input: unknown) => InputValidation
   resetInputs: () => void
   editFile: (path: string, content: string) => void
   setActiveFile: (path: string) => void
@@ -88,7 +92,7 @@ const initialState = (): State => ({
   connection: 'checking', health: null, presets: [], preset: null, files: [], originalFiles: [],
   activeFile: null, graph: null, graphInitialized: false, followExecution: false, playbackSpeed: 1,
   expandedNodeIds: new Set(), abstractionLevel: 2, selectedNodeId: null, impactFilter: 'off',
-  inputs: {}, workspaceRevision: 0, sourceRevision: 0, edited: false, traceStale: false,
+  inputs: {}, inputDraftPending: false, workspaceRevision: 0, sourceRevision: 0, edited: false, traceStale: false,
   analyzing: false, analysisPending: false, running: false, playbackEpoch: 0, connectionError: null, analysisError: null,
 })
 
@@ -123,6 +127,7 @@ export function runUnavailable(state: State): string | null {
   if (!preset.input_schema.executable || (preset.language !== 'python' && preset.language !== 'c')) {
     return 'This preset supports analysis only.'
   }
+  if (state.inputDraftPending) return 'Apply or discard the input draft before running.'
   // The published runner can fall back to a host subprocess even for mode=docker.
   if (state.edited) return 'Edited source requires a sandbox that guarantees Docker isolation.'
   if (!health?.routes.execute) return 'The execution service is unavailable.'
@@ -238,7 +243,8 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       const originalFiles = structuredClone(preset.files)
       set({
         ...emptyExecution, playbackEpoch: state.playbackEpoch + 1, preset, originalFiles, files: structuredClone(originalFiles),
-        activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), graph: null, graphInitialized: false,
+        activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), inputDraftPending: false,
+        graph: null, graphInitialized: false,
         selectedNodeId: null, expandedNodeIds: new Set(), edited: false, traceStale: false,
         analyzing: false, analysisPending: false, running: false, analysisError: null,
         workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1,
@@ -246,12 +252,28 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       await get().analyze()
     },
     setInput(key, value) { get().replaceInputs({ ...get().inputs, [key]: value }) },
+    setInputDraftPending(presetId, pending) {
+      if (get().preset?.id === presetId && get().inputDraftPending !== pending) set({ inputDraftPending: pending })
+    },
+    applyInputDraft(presetId, input) {
+      const preset = get().preset
+      if (preset?.id !== presetId) return { inputs: null, errors: { '': 'The active preset changed.' } }
+      const result = validateInputs(preset, input)
+      if (result.inputs) {
+        get().replaceInputs(result.inputs)
+        set({ inputDraftPending: false })
+      }
+      return result
+    },
     replaceInputs(inputs) {
       const state = get()
       if (inputKey(state.inputs) === inputKey(inputs)) return
       set({ ...invalidateTrace(state), inputs: structuredClone(inputs), workspaceRevision: state.workspaceRevision + 1 })
     },
-    resetInputs() { get().replaceInputs(get().preset?.default_inputs ?? {}) },
+    resetInputs() {
+      get().replaceInputs(get().preset?.default_inputs ?? {})
+      set({ inputDraftPending: false })
+    },
     editFile(path, content) {
       const state = get()
       if (!state.files.some((file) => file.path === path && file.content !== content)) return
