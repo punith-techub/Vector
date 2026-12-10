@@ -477,6 +477,18 @@ def test_analyze_multifile_and_all_languages() -> None:
     parsed_files = {n["file_path"] for n in ent_graph["nodes"]}
     assert {"OrderService.java", "payroll.cob", "matrix.f90"}.issubset(parsed_files)
     assert len(ent_graph["nodes"]) >= 9
+    for lvl in (1, 2, 3):
+        lvl_graph = client.post(
+            "/api/analyze",
+            json={
+                "files": [f.model_dump() for f in ent_preset.files],
+                "entry_file": ent_preset.entry_file,
+                "language": "auto",
+                "abstraction_level": lvl,
+            },
+        ).json()
+        assert len({n["id"] for n in lvl_graph["nodes"]}) == len(lvl_graph["nodes"])
+        assert len({e["id"] for e in lvl_graph["edges"]}) == len(lvl_graph["edges"])
 
     c_preset = Preset.model_validate(client.get("/api/presets/c-dynamic-memory").json())
     c_l1 = client.post(

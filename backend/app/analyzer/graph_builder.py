@@ -55,6 +55,7 @@ def _filter_by_abstraction(
 
     filtered_edges: list[GraphEdge] = []
     seen_pairs: set[tuple[str, str, str]] = set()
+    used_edge_ids: set[str] = set()
     edge_idx = 0
 
     for src in kept_ids:
@@ -69,9 +70,18 @@ def _filter_by_abstraction(
                     if key not in seen_pairs:
                         seen_pairs.add(key)
                         edge_idx += 1
+                        candidate_id = (
+                            orig_edge.id
+                            if orig_edge.source == src and orig_edge.target == tgt and orig_edge.id not in used_edge_ids
+                            else f"e-proj-{edge_idx}"
+                        )
+                        while candidate_id in used_edge_ids:
+                            edge_idx += 1
+                            candidate_id = f"e-proj-{edge_idx}"
+                        used_edge_ids.add(candidate_id)
                         filtered_edges.append(
                             GraphEdge(
-                                id=orig_edge.id if orig_edge.source == src else f"e-proj-{edge_idx}",
+                                id=candidate_id,
                                 source=src,
                                 target=tgt,
                                 kind=orig_edge.kind,
@@ -139,6 +149,7 @@ def build_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
     module_by_stem: dict[str, str] = {}
     fn_lookup: dict[str, str] = {}
     seen_node_ids: set[str] = set()
+    seen_edge_ids: set[str] = set()
     existing_edge_pairs: set[tuple[str, str, str]] = set()
     cross_edge_counter = 0
 
@@ -151,9 +162,14 @@ def build_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
             return
         existing_edge_pairs.add(key)
         cross_edge_counter += 1
+        edge_id = make_edge_id("xref", cross_edge_counter, source, target)
+        while edge_id in seen_edge_ids:
+            cross_edge_counter += 1
+            edge_id = make_edge_id("xref", cross_edge_counter, source, target)
+        seen_edge_ids.add(edge_id)
         all_edges.append(
             GraphEdge(
-                id=make_edge_id("xref", cross_edge_counter, source, target),
+                id=edge_id,
                 source=source,
                 target=target,
                 kind=kind,  # type: ignore[arg-type]
@@ -190,6 +206,15 @@ def build_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
             key = (edge.source, edge.target, edge.kind)
             if key not in existing_edge_pairs:
                 existing_edge_pairs.add(key)
+                edge_id = edge.id
+                if edge_id in seen_edge_ids:
+                    cross_edge_counter += 1
+                    edge_id = make_edge_id(pm.module_stem, cross_edge_counter, edge.source, edge.target)
+                    while edge_id in seen_edge_ids:
+                        cross_edge_counter += 1
+                        edge_id = make_edge_id(pm.module_stem, cross_edge_counter, edge.source, edge.target)
+                    edge = edge.model_copy(update={"id": edge_id})
+                seen_edge_ids.add(edge_id)
                 all_edges.append(edge)
 
         groups.append(
