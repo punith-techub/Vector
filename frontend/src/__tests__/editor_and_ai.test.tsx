@@ -18,11 +18,17 @@ const monaco = vi.hoisted(() => {
   const state = {
     collections: [] as Array<{ set: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }>,
     cursorListener: null as Listener | null,
+    blurListener: null as null | (() => void),
     editor: null as null | Record<string, ReturnType<typeof vi.fn>>,
     reset() {
       state.collections = []
       state.cursorListener = null
+      state.blurListener = null
       state.editor = {
+        onDidBlurEditorWidget: vi.fn((listener: () => void) => {
+          state.blurListener = listener
+          return { dispose() {} }
+        }),
         revealLineInCenter: vi.fn(),
         revealLineInCenterIfOutsideViewport: vi.fn(),
         setSelection: vi.fn(),
@@ -57,7 +63,7 @@ vi.mock('@monaco-editor/react', async () => {
   return { default: Editor, Editor, DiffEditor }
 })
 
-import { CodeEditorPanel } from '../components/editor/CodeEditorPanel'
+import { CodeEditorPanel, flushPendingEdits } from '../components/editor/CodeEditorPanel'
 import { findNarrowestNode, normalizePath, spliceLines } from '../components/editor/editorSync'
 import { AIChatPanel } from '../components/ai/AIChatPanel'
 import { BottleneckPanel } from '../components/ai/BottleneckPanel'
@@ -250,6 +256,123 @@ describe('CodeEditorPanel bidirectional sync', () => {
     await render(<CodeEditorPanel {...props} />)
     await act(async () => buttonByText('Test Edit in Sandbox').click())
     expect(props.onRunSandbox).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Integration contract with Jeevan's workspace (debounces, flushing, presets, loops)
+// ---------------------------------------------------------------------------
+async function typeInto(content: string) {
+  const textarea = byTestId('monaco')[0] as HTMLTextAreaElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(textarea, content)
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+const editedApi = files[0]!.content.replace('# api line 7', 'total = qty * 2')
+
+describe('CodeEditorPanel ↔ workspace integration', () => {
+  it('flushes a pending draft when the editor loses focus (e.g. top-bar Run Sandbox click)', async () => {
+    const onEditCode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onEditCode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    expect(onEditCode).not.toHaveBeenCalled()
+    await act(async () => monaco.blurListener?.())
+    expect(onEditCode).toHaveBeenCalledExactlyOnceWith('api.py', editedApi)
+  })
+
+  it('flushPendingEdits() pushes drafts synchronously so Run never executes stale source', async () => {
+    const onEditCode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onEditCode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    let flushed = 0
+    await act(async () => { flushed = flushPendingEdits() })
+    expect(flushed).toBe(1)
+    expect(onEditCode).toHaveBeenCalledExactlyOnceWith('api.py', editedApi)
+    expect(flushPendingEdits()).toBe(0) // nothing left: no duplicate emit
+  })
+
+  it('flushes instead of dropping a pending draft when the panel unmounts (Inspector tab switch)', async () => {
+    const onEditCode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onEditCode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    await act(async () => root.render(<div />))
+    expect(onEditCode).toHaveBeenCalledExactlyOnceWith('api.py', editedApi)
+  })
+
+  it('never applies an old draft to a new workspace after a preset switch', async () => {
+    const onEditCode = vi.fn()
+    const props = editorProps({ onEditCode, editDebounceMs: 30 })
+    await render(<CodeEditorPanel {...props} />)
+    await typeInto(editedApi)
+    const nextPreset: CodeFile[] = [{ path: 'api.py', content: '# a different preset\nprint(1)', language: 'python' }]
+    await render(<CodeEditorPanel {...props} files={nextPreset} activeFile="api.py" />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 90)) }) // well past the 30 ms debounce
+    expect(onEditCode).not.toHaveBeenCalled()
+    expect((byTestId('monaco')[0] as HTMLTextAreaElement).value).toBe(nextPreset[0]!.content)
+  })
+
+  it('checks the live store at flush time, so a preset switch that has not re-rendered yet is still safe', async () => {
+    const onEditCode = vi.fn()
+    useWorkspaceStore.setState({ files })
+    await render(<CodeEditorPanel {...editorProps({ onEditCode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    // The store already holds the next preset, but React has not re-rendered the panel yet.
+    useWorkspaceStore.setState({ files: [{ path: 'api.py', content: 'x = 1', language: 'python' }] })
+    expect(flushPendingEdits()).toBe(0)
+    expect(onEditCode).not.toHaveBeenCalled()
+  })
+
+  it('uses a short edit debounce by default (workspace analysis debounces separately)', async () => {
+    const onEditCode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onEditCode })} />)
+    await typeInto(editedApi)
+    await act(async () => { await new Promise((r) => setTimeout(r, 200)) })
+    expect(onEditCode).toHaveBeenCalledExactlyOnceWith('api.py', editedApi)
+  })
+
+  it('keeps the true originals for the diff across a remount (Inspector tab switch after editing)', async () => {
+    await render(<CodeEditorPanel {...editorProps()} />)
+    await act(async () => root.render(<div />)) // tab switch unmounts the editor
+    const editedFiles = files.map((f) => (f.path === 'api.py' ? { ...f, content: editedApi } : f))
+    await render(<CodeEditorPanel {...editorProps({ files: editedFiles })} />)
+    expect(container.querySelector('[aria-label="edited"]')).not.toBeNull()
+    await act(async () => buttonByText('Diff').click())
+    const diff = byTestId('monaco-diff')[0]
+    expect(diff?.getAttribute('data-original')).toBe(files[0]!.content)
+    expect(diff?.getAttribute('data-modified')).toBe(editedApi)
+  })
+
+  it('does not select nodes from a stale graph while an edit is pending', async () => {
+    const onCursorSelectNode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onCursorSelectNode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    await act(async () => monaco.cursorListener?.({ source: 'keyboard', position: { lineNumber: 12 } }))
+    expect(onCursorSelectNode).not.toHaveBeenCalled()
+  })
+
+  it('does not select nodes while the workspace is re-analyzing', async () => {
+    const onCursorSelectNode = vi.fn()
+    useWorkspaceStore.setState({ analyzing: true } as never)
+    await render(<CodeEditorPanel {...editorProps({ onCursorSelectNode })} />)
+    await act(async () => monaco.cursorListener?.({ source: 'mouse', position: { lineNumber: 12 } }))
+    expect(onCursorSelectNode).not.toHaveBeenCalled()
+  })
+
+  it('Code → Node → Code does not bounce: a node selected from the editor is highlighted without scrolling', async () => {
+    const onCursorSelectNode = vi.fn()
+    const props = editorProps({ onCursorSelectNode })
+    await render(<CodeEditorPanel {...props} />)
+    await act(async () => monaco.cursorListener?.({ source: 'mouse', position: { lineNumber: 12 } }))
+    expect(onCursorSelectNode).toHaveBeenCalledExactlyOnceWith('api.handle_create_order')
+    // The workspace echoes the selection back as selectedNode.
+    await render(<CodeEditorPanel {...props} selectedNode={fnNode} />)
+    expect(monaco.editor?.revealLineInCenter).not.toHaveBeenCalled()
+    expect(monaco.collections[0]?.set).toHaveBeenCalled() // still highlighted
+    expect(onCursorSelectNode).toHaveBeenCalledTimes(1) // and no re-emit
+    // A selection from elsewhere (Skill Tree, chat citation) still reveals its code.
+    await render(<CodeEditorPanel {...props} selectedNode={nodes[2] as GraphNode} />)
+    expect(monaco.editor?.revealLineInCenter).toHaveBeenCalledWith(8)
   })
 })
 

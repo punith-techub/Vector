@@ -20,6 +20,8 @@ interface WorkspaceView {
   baselineTrace?: ExecutionTraceResponse | null
   files?: CodeFile[]
   originalFiles?: CodeFile[]
+  analyzing?: boolean
+  analysisPending?: boolean // Jeevan's debounced-analysis flag (absent on main's store)
 }
 
 function view(state: unknown): WorkspaceView {
@@ -31,3 +33,15 @@ export const useWorkspaceTrace = () => useWorkspaceStore((s) => view(s).trace ??
 export const useWorkspaceBaselineTrace = () => useWorkspaceStore((s) => view(s).baselineTrace ?? null)
 export const useWorkspaceFiles = () => useWorkspaceStore((s) => view(s).files)
 export const useWorkspaceOriginalFiles = () => useWorkspaceStore((s) => view(s).originalFiles)
+
+// Non-hook reads of the live store, for event handlers and timers that must not act on
+// props from an older render (e.g. a debounce firing after a preset switch).
+export function readWorkspaceFiles(): CodeFile[] | undefined {
+  return view(useWorkspaceStore.getState()).files
+}
+
+/** True while the workspace is (re-)analyzing, i.e. graph line ranges may not match the editor. */
+export function isWorkspaceAnalyzing(): boolean {
+  const state = view(useWorkspaceStore.getState())
+  return Boolean(state.analyzing || state.analysisPending)
+}

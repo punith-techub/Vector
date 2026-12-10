@@ -11,9 +11,14 @@ import type {
 import { CodeDiffModal } from './CodeDiffModal'
 import { FileTabBar } from './FileTabBar'
 import { ensureEditorStyles, findNarrowestNode, monacoLanguage, samePath } from './editorSync'
+import { registerPendingEditFlusher } from './pendingEdits'
 import {
-  useWorkspaceBaselineTrace, useWorkspaceGraph, useWorkspaceOriginalFiles, useWorkspaceTrace,
+  isWorkspaceAnalyzing, readWorkspaceFiles, useWorkspaceBaselineTrace, useWorkspaceGraph,
+  useWorkspaceOriginalFiles, useWorkspaceTrace,
 } from './workspaceBridge'
+
+// Workspace hook for App.tsx: flush editor drafts before Run Sandbox / export / preset switch.
+export { flushPendingEdits } from './pendingEdits'
 
 type MonacoEditor = Parameters<OnMount>[0]
 type Decorations = ReturnType<MonacoEditor['createDecorationsCollection']>
@@ -32,11 +37,17 @@ export interface CodeEditorPanelProps {
   trace?: ExecutionTraceResponse | null
   baselineTrace?: ExecutionTraceResponse | null
   originalFiles?: CodeFile[]
-  /** Debounce for propagating edits (the workspace re-analyzes on every edit). */
+  /**
+   * Debounce before a draft is sent through onEditCode (default 150 ms). Kept short because the
+   * workspace debounces analysis itself; drafts are also flushed on blur, unmount, Diff, Test
+   * Edit in Sandbox and flushPendingEdits(), so no action ever sees stale source.
+   */
   editDebounceMs?: number
 }
 
-const NODE_DECORATION = { isWholeLine: true, className: 'vx-node-range', linesDecorationsClassName: 'vx-node-gutter' }
+let originalsSnapshot: { key: string; contents: Record<string, string> } = { key: '', contents: {} }
+
+const NODE_DECORATION ={ isWholeLine: true, className: 'vx-node-range', linesDecorationsClassName: 'vx-node-gutter' }
 
 /**
  * Monaco editor with strict 2-way sync:
@@ -47,7 +58,7 @@ const NODE_DECORATION = { isWholeLine: true, className: 'vx-node-range', linesDe
 export function CodeEditorPanel({
   files, activeFile, onChangeFile, onEditCode, selectedNode, activeStep, onCursorSelectNode, onRunSandbox,
   graph: graphProp, trace: traceProp, baselineTrace: baselineProp, originalFiles: originalFilesProp,
-  editDebounceMs = 400,
+  editDebounceMs = 150,
 }: CodeEditorPanelProps) {
   const storeGraph = useWorkspaceGraph()
   const storeTrace = useWorkspaceTrace()
@@ -64,7 +75,7 @@ export function CodeEditorPanel({
   const [running, setRunning] = useState(false)
   const nodeDecorations = useRef<Decorations | null>(null)
   const execDecorations = useRef<Decorations | null>(null)
-  const pending = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; base: string; content: string }>())
   const snapshot = useRef<{ key: string; contents: Record<string, string> }>({ key: '', contents: {} })
 
   const activePath = useMemo(() => {
@@ -78,11 +89,14 @@ export function CodeEditorPanel({
   latest.current = { graph, activePath, selectedId: selectedNode?.id ?? null, onCursorSelectNode }
 
   // ---- Original snapshot (for dirty markers + diff) -------------------------------------
+  // Kept at module level: the panel remounts on every Inspector tab switch, and a per-mount
+  // snapshot would be retaken from already-edited files (the diff would then show no changes).
   const pathKey = files.map((f) => f.path).sort().join('\n')
-  if (snapshot.current.key !== pathKey) {
+  if (originalsSnapshot.key !== pathKey) {
     // A new preset/file set: its current contents are the originals.
-    snapshot.current = { key: pathKey, contents: Object.fromEntries(files.map((f) => [f.path, f.content])) }
+    originalsSnapshot = { key: pathKey, contents: Object.fromEntries(files.map((f) => [f.path, f.content])) }
   }
+  snapshot.current = originalsSnapshot
   const originals = useMemo<Record<string, string>>(() => {
     const fromStore = originalFiles?.length ? Object.fromEntries(originalFiles.map((f) => [f.path, f.content])) : {}
     return { ...snapshot.current.contents, ...fromStore }
@@ -93,56 +107,108 @@ export function CodeEditorPanel({
   )
 
   // ---- Edits: local drafts + debounced propagation ---------------------------------------
+  // Every pending draft remembers the workspace content it was typed on top of (`base`).
+  // If the workspace's content for that file changes for any other reason — preset switch,
+  // reload, revert, applied AI suggestion — the draft is stale and is discarded, never applied.
+  const filesRef = useRef(files)
+  filesRef.current = files
+  const onEditCodeRef = useRef(onEditCode)
+  onEditCodeRef.current = onEditCode
+
+  /** What the workspace holds for `path` right now: the live store, or props when it has none. */
+  const workspaceContent = useCallback((path: string): string | undefined => {
+    const live = readWorkspaceFiles()
+    const source = live && live.length ? live : filesRef.current
+    return source.find((f) => f.path === path)?.content
+  }, [])
+
+  const dropDraft = useCallback((path: string) => {
+    setDrafts((current) => {
+      if (!(path in current)) return current
+      const next = { ...current }
+      delete next[path]
+      return next
+    })
+  }, [])
+
+  /** Propagate one pending draft now. Returns 1 when emitted, 0 when nothing was pending or it was stale. */
+  const emit = useCallback((path: string): number => {
+    const entry = pending.current.get(path)
+    if (!entry) return 0
+    clearTimeout(entry.timer)
+    pending.current.delete(path)
+    if (workspaceContent(path) !== entry.base) {
+      dropDraft(path)
+      return 0
+    }
+    onEditCodeRef.current(path, entry.content)
+    return 1
+  }, [workspaceContent, dropDraft])
+
+  const flushAll = useCallback((): number => {
+    let flushed = 0
+    for (const path of [...pending.current.keys()]) flushed += emit(path)
+    return flushed
+  }, [emit])
+  const flushRef = useRef(flushAll)
+  flushRef.current = flushAll
+
+  // Reachable by the workspace (Run Sandbox, export, preset switch) via flushPendingEdits().
+  useEffect(() => registerPendingEditFlusher(() => flushRef.current()), [])
+  // Unmount (e.g. Inspector tab switch) flushes typed code instead of silently dropping it.
+  useEffect(() => () => { flushRef.current() }, [])
+
   useEffect(() => {
-    // Drop drafts once the store caught up, or when the store changed the file externally
-    // (revert / applied AI suggestion) while no local edit is pending.
+    // Discard pending drafts whose file changed underneath them, then drop every draft that
+    // is no longer pending (the workspace has caught up or replaced it).
+    for (const [path, entry] of [...pending.current]) {
+      const file = files.find((f) => f.path === path)
+      if (!file || file.content !== entry.base) {
+        clearTimeout(entry.timer)
+        pending.current.delete(path)
+      }
+    }
     setDrafts((current) => {
       let changed = false
       const next: Record<string, string> = {}
       for (const [path, draft] of Object.entries(current)) {
-        const file = files.find((f) => f.path === path)
-        if (!file || file.content === draft || !pending.current.has(path)) { changed = true; continue }
-        next[path] = draft
+        if (pending.current.has(path)) next[path] = draft
+        else changed = true
       }
       return changed ? next : current
     })
   }, [files])
-
-  const flush = useCallback(() => {
-    for (const [path, timer] of pending.current) {
-      clearTimeout(timer)
-      const content = drafts[path]
-      if (content !== undefined) onEditCode(path, content)
-    }
-    pending.current.clear()
-  }, [drafts, onEditCode])
-
-  useEffect(() => () => {
-    for (const timer of pending.current.values()) clearTimeout(timer)
-  }, [])
 
   function handleChange(value: string | undefined) {
     if (!activePath || value === undefined) return
     const path = activePath
     setDrafts((current) => ({ ...current, [path]: value }))
     const existing = pending.current.get(path)
-    if (existing) clearTimeout(existing)
-    pending.current.set(path, setTimeout(() => {
-      pending.current.delete(path)
-      onEditCode(path, value)
-    }, editDebounceMs))
+    if (existing) clearTimeout(existing.timer)
+    const base = existing?.base ?? workspaceContent(path) ?? ''
+    const timer = setTimeout(() => { emit(path) }, editDebounceMs)
+    pending.current.set(path, { timer, base, content: value })
   }
 
   // ---- Mount: decorations + Code -> Node listener ----------------------------------------
+  const selfSelected = useRef<{ id: string; at: number } | null>(null)
   const handleMount: OnMount = (instance) => {
     ensureEditorStyles()
     nodeDecorations.current = instance.createDecorationsCollection()
     execDecorations.current = instance.createDecorationsCollection()
+    // Leaving the editor (e.g. clicking the top-bar Run Sandbox) pushes pending drafts first,
+    // so the workspace never runs or analyzes stale source.
+    instance.onDidBlurEditorWidget(() => { flushRef.current() })
     instance.onDidChangeCursorPosition((event) => {
       if (event.source !== 'mouse' && event.source !== 'keyboard') return // ignore programmatic moves
       const { graph: g, activePath: path, selectedId, onCursorSelectNode: select } = latest.current
+      // While an edit is pending or being re-analyzed, graph line ranges don't match the editor.
+      if ((path && pending.current.has(path)) || isWorkspaceAnalyzing()) return
       const node = findNarrowestNode(g?.nodes, path, event.position.lineNumber)
-      if (node && node.id !== selectedId) select(node.id)
+      if (node && node.id !== selectedId) {
+        selfSelected.current = { id: node.id, at: Date.now() }
+        select(node.id)
+      }
     })
     setEditor(instance)
   }
@@ -171,7 +237,12 @@ export function CodeEditorPanel({
     }
     switchedFor.current = nodeKey
     if (!editor) return
-    editor.revealLineInCenter(selectedStart)
+    // A selection that came from this editor (Code -> Node) is only highlighted: scrolling to
+    // the node's first line would yank the view away from where the user just clicked.
+    const echo = selfSelected.current
+    selfSelected.current = null
+    const fromEditor = echo !== null && echo.id === selectedNode?.id && Date.now() - echo.at < 2000
+    if (!fromEditor) editor.revealLineInCenter(selectedStart)
     nodeDecorations.current?.set([{
       range: { startLineNumber: selectedStart, startColumn: 1, endLineNumber: Math.max(selectedStart, selectedEnd), endColumn: 1 },
       options: NODE_DECORATION,
@@ -223,7 +294,7 @@ export function CodeEditorPanel({
   }
 
   async function runSandbox() {
-    flush()
+    flushAll()
     setRunning(true)
     try {
       await onRunSandbox()
@@ -233,14 +304,10 @@ export function CodeEditorPanel({
   }
 
   function revertFile(path: string, content: string) {
-    const timer = pending.current.get(path)
-    if (timer) clearTimeout(timer)
+    const entry = pending.current.get(path)
+    if (entry) clearTimeout(entry.timer)
     pending.current.delete(path)
-    setDrafts((current) => {
-      const next = { ...current }
-      delete next[path]
-      return next
-    })
+    dropDraft(path)
     onEditCode(path, content)
   }
 
@@ -277,7 +344,7 @@ export function CodeEditorPanel({
         <span className="ml-auto flex gap-1">
           <button type="button" className="button !min-h-[26px] !px-2" disabled={!nodeHere} onClick={focusNode}
             title="Select the node's lines to edit them"><Crosshair size={12} /> Focus</button>
-          <button type="button" className="button !min-h-[26px] !px-2" onClick={() => { flush(); setDiffOpen(true) }}
+          <button type="button" className="button !min-h-[26px] !px-2" onClick={() => { flushAll(); setDiffOpen(true) }}
             title="Compare original vs edited code"><FileDiff size={12} /> Diff{dirtyPaths.size ? ' (' + dirtyPaths.size + ')' : ''}</button>
           <button type="button" className="button !min-h-[26px] !px-2" disabled={running} onClick={() => void runSandbox()}
             title="Run the current code in the sandbox"><FlaskConical size={12} /> {running ? 'Running…' : 'Test Edit in Sandbox'}</button>
