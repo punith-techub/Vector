@@ -1,3 +1,4 @@
+import { validGraphTopology } from '../components/canvas/graphModel'
 import {
   edgeKinds, executionStatuses, heapStatuses, inputWidgets, languages, nodeKinds, pipelineStages,
   presetKinds, sandboxModes, severities, traceEvents,
@@ -82,13 +83,7 @@ function graph(value: unknown): value is CodeGraphResponse {
     !list(value.nodes, graphNode) || !list(value.edges, edge) || !list(value.groups, group) ||
     !record(value.impact_map) || !list(value.warnings, text)) return false
   const nodes = new Set(value.nodes.map((node) => node.id))
-  const groups = new Set(value.groups.map((item) => item.id))
-  return nodes.size === value.nodes.length && groups.size === value.groups.length &&
-    unique(value.edges.map((item) => item.id)) && (nodes.size === 0 || nodes.has(value.root_node_id)) &&
-    value.nodes.every((node) => (!node.parent_id || (nodes.has(node.parent_id) && node.id !== node.parent_id)) &&
-      (!node.group_id || groups.has(node.group_id))) &&
-    value.edges.every((item) => nodes.has(item.source) && nodes.has(item.target)) &&
-    value.groups.every((item) => item.node_ids.every((node) => nodes.has(node))) &&
+  return validGraphTopology({ nodes: value.nodes, edges: value.edges, groups: value.groups, root_node_id: value.root_node_id }) &&
     Object.entries(value.impact_map).every(([node, item]) => nodes.has(node) && impactEntry(item) &&
       [...item.upstream, ...item.downstream].every((reference) => nodes.has(reference)))
 }

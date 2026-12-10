@@ -57,3 +57,20 @@ completion. Cancellation closes the connection or aborts the HTTP request.
 The published server provides no guarantee that disconnecting stops work
 already running in its worker thread. There is no automatic execution fallback
 or retry. Protocol and race fixtures live only in the test suite.
+
+## Skill-tree exploration
+
+The published fallback analyzer returns complete graphs at every abstraction
+level. The canvas sends the selected level to analysis and uses node kinds to
+limit the visible detail. Group labels, descriptions, and membership come from
+the analyzer. Search and Follow Execution can temporarily reveal a source
+ancestor path without changing which branches are saved as expanded.
+
+Dagre uses measured card dimensions and source containment to place visible
+nodes. Dashed lines represent containment. Solid arrows represent published
+relationships. Only an unambiguous directed relationship can carry a trace
+pulse. A transitive impact view highlights nodes and their real relationships.
+
+Run the deterministic 25, 100, 500 and 1,000 node benchmarks with
+`npm.cmd test -- --run src/__tests__/progressive_graph.test.ts --disableConsoleIntercept`.
+The benchmark reports projection, search and Dagre time without browser paint.

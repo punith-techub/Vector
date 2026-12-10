@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { api, ApiError, type AbstractionLevel, type CodeFile, type CodeGraph, type ExecuteRequest,
   type HealthResponse, type Preset, type Trace, type TraceStep } from '../api/client'
 import { streamExecution } from '../api/streamExecution'
+import { indexGraph } from '../components/canvas/graphModel'
 
 type Connection = 'checking' | 'connected' | 'degraded' | 'offline'
 type Impact = 'off' | 'upstream' | 'downstream' | 'both'
@@ -16,6 +17,7 @@ type State = {
   originalFiles: CodeFile[]
   activeFile: string | null
   graph: CodeGraph | null
+  graphInitialized: boolean
   trace: Trace | null
   baselineTrace: Trace | null
   streamedSteps: TraceStep[]
@@ -63,6 +65,7 @@ type Workspace = State & {
   setPlaying: (playing: boolean) => void
   setAbstractionLevel: (level: AbstractionLevel) => Promise<void>
   toggleNode: (id: string) => void
+  setExpandedNodes: (ids: ReadonlySet<string>) => void
   setImpactFilter: (filter: Impact) => void
   reset: () => void
 }
@@ -75,7 +78,7 @@ const emptyExecution = {
 const initialState = (): State => ({
   ...emptyExecution,
   connection: 'checking', health: null, presets: [], preset: null, files: [], originalFiles: [],
-  activeFile: null, graph: null, followExecution: false, playbackSpeed: 1,
+  activeFile: null, graph: null, graphInitialized: false, followExecution: false, playbackSpeed: 1,
   expandedNodeIds: new Set(), abstractionLevel: 2, selectedNodeId: null, impactFilter: 'off',
   inputs: {}, workspaceRevision: 0, sourceRevision: 0, edited: false, traceStale: false,
   analyzing: false, analysisPending: false, running: false, connectionError: null, analysisError: null,
@@ -209,7 +212,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       const originalFiles = structuredClone(preset.files)
       set({
         ...emptyExecution, preset, originalFiles, files: structuredClone(originalFiles),
-        activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), graph: null,
+        activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), graph: null, graphInitialized: false,
         selectedNodeId: null, expandedNodeIds: new Set(), edited: false, traceStale: false,
         analyzing: false, analysisPending: false, running: false, analysisError: null,
         workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1,
@@ -254,12 +257,13 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
           files, entry_file: preset.entry_file, language: 'auto', abstraction_level: level,
         }, { signal: controller.signal })
         if (analysis !== controller) return
-        const { selectedNodeId, expandedNodeIds } = get()
-        const ids = new Set(graph.nodes.map((node) => node.id))
+        const { selectedNodeId, expandedNodeIds, graphInitialized } = get()
+        const ids = indexGraph(graph).nodes
         set({
-          graph, abstractionLevel: level, analyzing: false,
+          graph, graphInitialized: graphInitialized || ids.size > 0, abstractionLevel: level, analyzing: false,
           selectedNodeId: selectedNodeId && ids.has(selectedNodeId) ? selectedNodeId : null,
-          expandedNodeIds: new Set([graph.root_node_id, ...[...expandedNodeIds].filter((id) => ids.has(id))]),
+          expandedNodeIds: graphInitialized ? new Set([...expandedNodeIds].filter((id) => ids.has(id))) :
+            new Set(ids.has(graph.root_node_id) ? [graph.root_node_id] : []),
         })
       } catch (error) {
         if (analysis === controller) set({ analyzing: false, analysisError: message(error, 'Analysis could not be loaded.') })
@@ -336,7 +340,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
     },
     selectNode(id) {
       const state = get()
-      const node = state.graph?.nodes.find((candidate) => candidate.id === id)
+      const node = state.graph ? indexGraph(state.graph).nodes.get(id) : undefined
       if (node) set({
         selectedNodeId: id, followExecution: false, inspectionStepIndex: null,
         activeFile: state.files.some((file) => file.path === node.file_path) ? node.file_path : state.activeFile,
@@ -367,6 +371,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
         return { expandedNodeIds }
       })
     },
+    setExpandedNodes(ids) { set({ expandedNodeIds: new Set(ids) }) },
     setImpactFilter(impactFilter) { set({ impactFilter }) },
     reset() {
       const state = get()

@@ -1,34 +1,55 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
-import { Box, GitBranch, Plus, Minus } from 'lucide-react'
-import type { GraphNode } from '../../api/client'
+import { Box, Braces, Code2, Database, FileCode2, GitBranch, Layers3, Minus, Plus, Repeat2, TriangleAlert } from 'lucide-react'
+import { memo } from 'react'
+import type { GraphNode } from '../../api/contracts'
 import { useWorkspaceStore } from '../../store/useWorkspaceStore'
+import type { Direction } from './graphLayout'
 
-export type SkillFlowNode = Node<{ node: GraphNode; children: number }, 'skill'>
+const icons = {
+  module: Box, class: Layers3, function: Braces, branch: GitBranch, loop: Repeat2,
+  call: Code2, statement: FileCode2, external: Database,
+}
 
-export function SkillNode({ data }: NodeProps<SkillFlowNode>) {
-  const expanded = useWorkspaceStore((state) => state.expandedNodeIds.has(data.node.id))
+export type SkillFlowNode = Node<{
+  node: GraphNode
+  children: number
+  canExpand: boolean
+  direction: Direction
+  active: boolean
+  matched: boolean
+  impacted: boolean
+  bottleneck?: string
+}, 'skill'>
+
+export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<SkillFlowNode>) {
+  const { node, children, direction, bottleneck } = data
+  const expanded = useWorkspaceStore((state) => state.expandedNodeIds.has(node.id))
   const selectNode = useWorkspaceStore((state) => state.selectNode)
   const toggleNode = useWorkspaceStore((state) => state.toggleNode)
-  const Icon = ['branch', 'loop'].includes(data.node.kind) ? GitBranch : Box
-  return (
-    <div className="skill-node">
-      <Handle type="target" position={Position.Top} />
-      <button className="node-label nodrag" onClick={() => selectNode(data.node.id)}>
-        <span className="node-kind"><Icon size={13} aria-hidden="true" /> {data.node.kind}</span>
-        <strong title={data.node.label}>{data.node.label}</strong>
-      </button>
-      <span className="node-complexity" title="Complexity">{data.node.complexity}</span>
-      {data.children > 0 && <button
-        className="node-expand icon-button nodrag"
-        title={expanded ? 'Collapse branch' : 'Expand branch'}
-        aria-label={(expanded ? 'Collapse ' : 'Expand ') + data.node.label}
-        aria-expanded={expanded}
-        onClick={(event) => {
-          event.stopPropagation()
-          toggleNode(data.node.id)
-        }}
-      >{expanded ? <Minus size={13} /> : <Plus size={13} />} {data.children}</button>}
-      <Handle type="source" position={Position.Bottom} />
-    </div>
-  )
-}
+  const Icon = icons[node.kind]
+  const range = node.start_line === node.end_line ? 'L' + node.start_line : 'L' + node.start_line + '–' + node.end_line
+  const filename = node.file_path.split(/[/\\]/).at(-1) ?? node.file_path
+  const status = [data.active && 'Executing', selected && 'Selected', data.impacted && 'Impacted', data.matched && 'Match'].filter(Boolean)
+
+  return <div className={'skill-node kind-' + node.kind}>
+    <Handle type="target" position={direction === 'TB' ? Position.Top : Position.Left} />
+    <button className="node-label nodrag" aria-pressed={selected} onClick={(event) => { event.stopPropagation(); selectNode(node.id) }}
+      title={[node.label, node.file_path + ':' + node.start_line, node.summary].filter(Boolean).join('\n')}>
+      <span className="node-kind"><Icon size={13} aria-hidden="true" /> {node.kind}</span>
+      <strong>{node.label}</strong>
+      <span className="node-source"><span>{filename}</span> <span>{range}</span></span>
+    </button>
+    {node.complexity > 1 && <span className="node-complexity" title="Cyclomatic complexity" aria-label={'Complexity ' + node.complexity}>C{node.complexity}</span>}
+    {children > 0 && <button
+      className="node-expand icon-button nodrag"
+      title={data.canExpand ? (expanded ? 'Collapse branch' : 'Expand branch') : 'Children are hidden at this abstraction level'}
+      aria-label={(expanded ? 'Collapse ' : 'Expand ') + node.label} aria-expanded={expanded} disabled={!data.canExpand}
+      onClick={(event) => { event.stopPropagation(); toggleNode(node.id) }}
+    >{expanded ? <Minus size={13} /> : <Plus size={13} />} {children}</button>}
+    <span className="node-states">
+      {bottleneck && <span title={bottleneck}><TriangleAlert size={12} aria-hidden="true" /> Bottleneck</span>}
+      {status.map((label) => <span key={String(label)}>{label}</span>)}
+    </span>
+    <Handle type="source" position={direction === 'TB' ? Position.Bottom : Position.Right} />
+  </div>
+})

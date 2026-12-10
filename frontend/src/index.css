@@ -122,15 +122,66 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
 .stdout summary { color: var(--muted); font-size: 12px; }
 .stdout pre { bottom: calc(100% + 7px); width: min(320px, 72vw); max-height: 200px; overflow: auto; }
 
-.skill-node { position: relative; display: flex; gap: 5px; align-items: start; width: 210px; height: 78px; padding: 10px; border: 1px solid #3b4a62; background: var(--panel); border-radius: 6px; color: var(--text); }
+.canvas-tools { flex: none; min-width: 0; z-index: 4; background: var(--panel); border-bottom: 1px solid var(--line); }
+.canvas-tools .canvas-heading { border-bottom: 0; }
+.graph-find, .exploration-bar, .viewport-actions, .branch-actions, .graph-context, .graph-breadcrumb {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.graph-find { flex-wrap: wrap; }
+.graph-find output, .graph-count { color: var(--muted); font: 11px var(--mono); white-space: nowrap; }
+.graph-find output { min-width: 54px; text-align: center; }
+.exploration-bar { padding: 4px 16px 7px; flex-wrap: wrap; }
+.viewport-actions, .branch-actions { flex-wrap: wrap; }
+.exploration-bar .button, .graph-context .button { min-height: 29px; padding-inline: 8px; }
+.graph-context { padding: 5px 16px; gap: 9px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.graph-breadcrumb { flex: 1; overflow: hidden; }
+.graph-breadcrumb span { display: flex; align-items: center; min-width: 0; gap: 5px; color: var(--muted); }
+.graph-breadcrumb svg { flex: none; }
+.graph-breadcrumb button { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px; font-size: 12px; }
+.graph-breadcrumb button[aria-current] { color: var(--text); }
+.graph-insight { padding: 5px 16px; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
+.graph-insight strong { color: var(--text); }
+.graph-popover { position: relative; }
+.graph-popup { position: absolute; inset-block-start: calc(100% + 4px); inset-inline-end: 0; width: min(260px, 76vw);
+  max-height: 280px; overflow: auto; padding: 9px; background: var(--surface); color: var(--text);
+  border: 1px solid #435068; border-radius: 6px; box-shadow: 0 8px 20px #0005; }
+.graph-popup p { margin: 5px 0 8px; font-size: 12px; color: var(--muted); }
+.graph-popup ul { padding-left: 9px; }
+.graph-popup li button, .group-toggle { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; padding: 5px; }
+.group-toggle { font-weight: 650; }
+.group-toggle small { display: block; font-weight: 400; }
+.legend-containment { display: inline-block; width: 18px; margin-inline-end: 4px; border-top: 1px dashed var(--muted); vertical-align: middle; }
+.canvas-viewport .react-flow__minimap { border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }
+.skill-node { position: relative; display: flex; align-items: start; gap: 5px; width: 234px; min-height: 103px;
+  padding: 9px; border: 1px solid #3b4a62; border-inline-start: 3px solid var(--kind-color, #8392ab);
+  background: var(--panel); border-radius: 6px; color: var(--text); }
+.skill-node.kind-module { --kind-color: #22d3ee; width: 255px; }
+.skill-node.kind-class { --kind-color: #818cf8; }
+.skill-node.kind-function { --kind-color: #60a5fa; }
+.skill-node.kind-branch { --kind-color: #34d399; }
+.skill-node.kind-loop { --kind-color: #fbbf24; }
+.skill-node.kind-call { --kind-color: #38bdf8; }
+.skill-node.kind-statement { --kind-color: #94a3b8; width: 220px; }
+.skill-node.kind-external { --kind-color: #a78bfa; border-style: dashed; }
+.skill-node:hover { background: var(--surface); }
 .react-flow__node.selected .skill-node { border-color: var(--execution); }
 .bottleneck-node .skill-node { border-color: var(--warning); }
-.execution-node .skill-node { outline: 2px solid var(--execution); outline-offset: 3px; }
-.node-label { display: grid; gap: 6px; text-align: left; min-width: 0; flex: 1; padding: 2px; }
-.node-kind { display: flex; gap: 4px; align-items: center; color: var(--muted); font: 11px var(--mono); }
+.execution-node .skill-node { outline: 2px solid var(--warning); outline-offset: 3px; }
+.impacted-node .skill-node { border-bottom-style: double; border-bottom-width: 3px; padding-bottom: 7px; }
+.matched-node .skill-node { border-inline-start-color: var(--warning); }
+.dimmed-node .skill-node { opacity: 0.46; }
+.node-label { display: grid; gap: 5px; text-align: left; min-width: 0; flex: 1; padding: 2px; }
+.node-kind { display: flex; gap: 4px; align-items: center; color: var(--kind-color); font: 11px var(--mono); }
 .node-label strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.node-source { display: flex; gap: 6px; color: var(--muted); min-width: 0; font: 11px var(--mono); }
+.node-source span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-source span:last-child { flex: none; }
 .node-complexity { font: 11px var(--mono); color: var(--muted); }
-.node-expand { position: absolute; right: 9px; bottom: 8px; }
+.node-expand { position: absolute; right: 8px; bottom: 7px; min-height: 24px; }
+.node-states { position: absolute; inset-inline-start: 10px; inset-inline-end: 51px; bottom: 7px;
+  display: flex; gap: 4px; min-height: 15px; overflow: hidden; }
+.node-states span { display: flex; align-items: center; gap: 2px; padding-inline: 3px; border: 1px solid var(--line);
+  border-radius: 3px; background: var(--surface); white-space: nowrap; color: var(--text); font-size: 9px; }
 .flow-pulse { pointer-events: none; filter: drop-shadow(0 0 3px var(--execution)); }
 
 @media (max-width: 950px) {
@@ -139,6 +190,9 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
   .canvas-heading { padding-inline: 12px; }
   .canvas-search input { width: 85px; }
   .canvas-actions { flex-wrap: wrap; justify-content: end; }
+  .exploration-bar, .graph-context, .graph-insight { padding-inline: 10px; }
+  .graph-breadcrumb button { max-width: 110px; }
+  .graph-popup { inset-inline-end: auto; inset-inline-start: 0; }
 }
 @media (max-width: 740px) {
   .workbench { height: auto; min-height: 100dvh; }

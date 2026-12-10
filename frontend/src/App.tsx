@@ -1,9 +1,8 @@
 import { Component, useEffect, useId, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Activity, Box, ChevronDown, ChevronsUpDown, CircleAlert, Code2, Cpu, Download, GitBranch,
-  Layers3, Network, Play, Search, Sparkles, SquareTerminal,
+  Network, Play, Sparkles, SquareTerminal,
 } from 'lucide-react'
-import type { AbstractionLevel } from './api/client'
 import { runUnavailable, selectEditorStep, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
 import { InputTweakerPanel } from './components/controls/InputTweakerPanel'
@@ -60,11 +59,10 @@ export default function App() {
   const workspace = useWorkspaceStore()
   const { connect, preset, graph, trace, presets, connection, running, analyzing, analysisPending,
     files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, selectNode, navigateToStep,
-    editFile, run, loadPreset, setAbstractionLevel, setImpactFilter, setActiveFile,
+    editFile, run, loadPreset, setActiveFile,
     cancelExecution, cancelAnalysis, connectionError, analysisError, executionError, traceStale } = workspace
   const [tab, setTab] = useState<Tab>('source')
   const [hardwareOpen, setHardwareOpen] = useState(false)
-  const [query, setQuery] = useState('')
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [transport, setTransport] = useState<'rest' | 'stream'>('rest')
@@ -131,7 +129,7 @@ export default function App() {
         <label className="preset-picker">
           <Box size={16} aria-hidden="true" />
           <select aria-label="Preset" value={preset?.id ?? ''} disabled={!backendReady || presets.length === 0}
-            onChange={(event) => { setQuery(''); void loadPreset(event.target.value) }}>
+            onChange={(event) => void loadPreset(event.target.value)}>
             <option value="" disabled>{presets.length ? 'Select a preset' : 'No presets available'}</option>
             {presets.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
           </select>
@@ -161,29 +159,6 @@ export default function App() {
 
       <main id="workspace" className="workspace" tabIndex={-1}>
         <section className="explorer" aria-label="Graph workspace">
-          <div className="canvas-heading">
-            <div className="canvas-title"><GitBranch size={17} aria-hidden="true" /><h1>Skill Tree</h1></div>
-            <div className="canvas-actions">
-              <label className="canvas-search">
-                <Search size={15} aria-hidden="true" />
-                <input aria-label="Search graph" placeholder="Find a node" disabled={!hasGraph} value={query}
-                  onChange={(event) => setQuery(event.target.value)} />
-              </label>
-              <label className="abstraction">
-                <Layers3 size={15} aria-hidden="true" />
-                <select aria-label="Abstraction level" value={workspace.abstractionLevel} disabled={!hasGraph || analyzing}
-                  onChange={(event) => void setAbstractionLevel(Number(event.target.value) as AbstractionLevel)}>
-                  <option value={1}>Modules</option><option value={2}>Functions</option><option value={3}>Statements</option>
-                </select>
-              </label>
-              {hasGraph && <select className="impact" aria-label="Dependency impact" disabled={!selectedNode}
-                value={workspace.impactFilter} onChange={(event) =>
-                  setImpactFilter(event.target.value as typeof workspace.impactFilter)}>
-                <option value="off">Impact off</option><option value="upstream">Upstream</option>
-                <option value="downstream">Downstream</option><option value="both">Both</option>
-              </select>}
-            </div>
-          </div>
           {backendReady && connectionError && <div className="notice" role="alert">
             <CircleAlert size={16} aria-hidden="true" />{connectionError}
             <button className="button" onClick={() => void connect()}>Retry presets</button>
@@ -199,7 +174,7 @@ export default function App() {
             {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
             <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
           </div>}
-          <SkillTreeCanvas query={query} viewport={viewport} onRetry={() => void connect()} />
+          <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={() => void connect()} />
           <InputTweakerPanel />
           <PlaybackBar />
           <details className="hardware" onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>

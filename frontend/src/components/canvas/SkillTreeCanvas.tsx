@@ -1,154 +1,249 @@
-import { useMemo, type RefObject } from 'react'
-import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/react'
-import dagre from 'dagre'
+import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { Background, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, type NodeChange } from '@xyflow/react'
 import { Network } from 'lucide-react'
 import '@xyflow/react/dist/style.css'
-import { selectActiveExecutionNodeId, selectPreviousExecutionNodeId, useWorkspaceStore } from '../../store/useWorkspaceStore'
-import { FlowingEdge } from './FlowingEdge'
+import { selectActiveExecutionNodeId, selectActiveStep, selectPreviousExecutionNodeId, useWorkspaceStore } from '../../store/useWorkspaceStore'
+import { CanvasToolbar } from './CanvasToolbar'
+import { FlowingEdge, type SkillFlowEdge } from './FlowingEdge'
 import { SkillNode, type SkillFlowNode } from './SkillNode'
+import { dependencyRoutes, layoutGraph, type Direction, type Size } from './graphLayout'
+import { atLevel, executionEdge, expandSubtree, hierarchyPath, impactView, indexGraph, projectGraph, searchGraph } from './graphModel'
 
 const nodeTypes = { skill: SkillNode }
 const edgeTypes = { flowing: FlowingEdge }
-const edgeColors: Record<string, string> = {
-  control_true: '#34D399', control_false: '#FB7185', calls: '#22D3EE',
-  uses_db: '#A78BFA', uses_api: '#A78BFA',
+const rootPage = 12
+const initialViewport = { x: 24, y: 24, zoom: 1 }
+const minimapSize = { width: 150, height: 95 }
+const relationship = {
+  calls: ['Call', '#60a5fa'], imports: ['Import', '#a5b4fc'], control_true: ['True branch', '#34d399'],
+  control_false: ['False branch', '#fb7185'], loop_back: ['Loop back', '#fbbf24'], data_flow: ['Data flow', '#22d3ee'],
+  uses_db: ['Database dependency', '#a78bfa'], uses_api: ['API dependency', '#c084fc'],
+} as const
+
+type Props = { viewport: RefObject<HTMLDivElement>; onRetry: () => void }
+
+export function SkillTreeCanvas(props: Props) {
+  return <ReactFlowProvider><GraphWorkspace {...props} /></ReactFlowProvider>
 }
 
-type Props = { query: string; viewport: RefObject<HTMLDivElement>; onRetry: () => void }
-
-export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
+function GraphWorkspace({ viewport, onRetry }: Props) {
   const graph = useWorkspaceStore((state) => state.graph)
   const preset = useWorkspaceStore((state) => state.preset)
-  const connection = useWorkspaceStore((state) => state.connection)
-  const analyzing = useWorkspaceStore((state) => state.analyzing)
-  const analysisPending = useWorkspaceStore((state) => state.analysisPending)
+  const offline = useWorkspaceStore((state) => state.connection === 'offline')
+  const pending = useWorkspaceStore((state) => state.analyzing || state.analysisPending)
   const expanded = useWorkspaceStore((state) => state.expandedNodeIds)
   const selected = useWorkspaceStore((state) => state.selectedNodeId)
   const selectNode = useWorkspaceStore((state) => state.selectNode)
-  const impact = useWorkspaceStore((state) => state.impactFilter)
-  const trace = useWorkspaceStore((state) => state.trace)
+  const setExpanded = useWorkspaceStore((state) => state.setExpandedNodes)
+  const impactFilter = useWorkspaceStore((state) => state.impactFilter)
+  const level = useWorkspaceStore((state) => state.abstractionLevel)
+  const bottlenecks = useWorkspaceStore((state) => state.trace?.bottlenecks)
+  const activeStep = useWorkspaceStore(selectActiveStep)
   const current = useWorkspaceStore(selectActiveExecutionNodeId)
   const previous = useWorkspaceStore(selectPreviousExecutionNodeId)
   const follow = useWorkspaceStore((state) => state.followExecution)
-  const revealedNode = follow ? current : null
+  const flow = useReactFlow<SkillFlowNode, SkillFlowEdge>()
+  const [query, setQuery] = useState('')
+  const [debounced, setDebounced] = useState('')
+  const [resultIndex, setResultIndex] = useState(0)
+  const [direction, setDirection] = useState<Direction>('TB')
+  const [showMinimap, setShowMinimap] = useState(true)
+  const [rootLimit, setRootLimit] = useState(rootPage)
+  const [sizes, setSizes] = useState<Map<string, Size>>(() => new Map())
+  const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null)
+  const [branchNotice, setBranchNotice] = useState<string | null>(null)
+  const index = graph ? indexGraph(graph) : null
 
-  const layout = useMemo(() => {
-    if (!graph) return { nodes: [], edges: [] }
-    const parents = new Set(graph.nodes.map((node) => node.id))
-    const children = new Map<string, number>()
-    for (const node of graph.nodes) {
-      if (node.parent_id) children.set(node.parent_id, (children.get(node.parent_id) ?? 0) + 1)
-    }
-    const term = query.trim().toLowerCase()
-    const included = new Set(graph.nodes.filter((node) =>
-      term ? (node.label + ' ' + node.file_path).toLowerCase().includes(term)
-        : !node.parent_id || !parents.has(node.parent_id) || node.id === graph.root_node_id
-    ).map((node) => node.id))
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setResultIndex(0)
+      setDebounced(query)
+    }, 160)
+    return () => window.clearTimeout(timer)
+  }, [query])
 
-    if (!term) {
-      // Add descendants only when every ancestor on the visible path is expanded.
-      const queue = [...included]
-      const visibleParents = new Set(expanded)
-      const byParent = new Map<string, string[]>()
-      const parentIds = new Map<string, string>()
-      for (const node of graph.nodes) {
-        if (!node.parent_id) continue
-        parentIds.set(node.id, node.parent_id)
-        const siblings = byParent.get(node.parent_id) ?? []
-        siblings.push(node.id)
-        byParent.set(node.parent_id, siblings)
-      }
-      const visited = new Set<string>()
-      for (let parent = revealedNode ? parentIds.get(revealedNode) : undefined;
-        parent && !visited.has(parent); parent = parentIds.get(parent)) {
-        visited.add(parent)
-        visibleParents.add(parent)
-      }
-      for (const id of queue) {
-        if (!visibleParents.has(id)) continue
-        for (const child of byParent.get(id) ?? []) {
-          if (included.has(child)) continue
-          included.add(child)
-          queue.push(child)
-        }
-      }
-    }
+  const searching = query.trim().length > 0
+  const matches = useMemo(() => index && searching ? searchGraph(index, debounced) : [], [index, debounced, searching])
+  const matchSet = useMemo(() => new Set(matches), [matches])
+  const match = matches[resultIndex % Math.max(1, matches.length)] ?? null
+  const baseIds = useMemo(() => index ? projectGraph(index, expanded, level, [], rootLimit) : [],
+    [index, expanded, level, rootLimit])
+  const baseSet = useMemo(() => new Set(baseIds), [baseIds])
+  const followReveal = follow && current && !baseSet.has(current) ? current : null
+  const selectedReveal = selected && !baseSet.has(selected) ? selected : null
+  const matchReveal = match && !baseSet.has(match) ? match : null
+  const visibilityKey = useMemo(() => JSON.stringify(index && (followReveal || selectedReveal || matchReveal)
+    ? projectGraph(index, expanded, level, [followReveal, selectedReveal, matchReveal], rootLimit) : baseIds),
+  [index, expanded, level, rootLimit, baseIds, followReveal, selectedReveal, matchReveal])
+  const visibleIds = useMemo<string[]>(() => JSON.parse(visibilityKey), [visibilityKey])
+  const layout = useMemo(() => index ? layoutGraph(index, visibleIds, sizes, direction) : new Map(),
+    [index, visibleIds, sizes, direction])
+  const visible = useMemo(() => new Set(visibleIds), [visibleIds])
+  const routes = useMemo(() => index ? dependencyRoutes(index, visible) : [], [index, visible])
+  const impact = useMemo(() => index ? impactView(index, selected, impactFilter) : null, [index, selected, impactFilter])
+  const flagByNode = useMemo(() => new Map(bottlenecks?.map((item) => [item.node_id, item.reason])), [bottlenecks])
+  const breadcrumb = index ? hierarchyPath(index, selected ?? match ?? graph?.root_node_id ?? null) : []
+  const activeRelationship = index ? executionEdge(index, previous, current) : undefined
+  const notice = graph && activeStep && (!current || !index?.nodes.has(current))
+    ? 'Unmapped execution step · ' + activeStep.file_path + ':' + activeStep.line : branchNotice
 
-    const engine = new dagre.graphlib.Graph({ multigraph: true })
-    engine.setGraph({ rankdir: 'TB', nodesep: 35, ranksep: 72 })
-    engine.setDefaultEdgeLabel(() => ({}))
-    for (const id of included) engine.setNode(id, { width: 210, height: 78 })
-    const graphEdges = graph.edges.filter((edge) => included.has(edge.source) && included.has(edge.target))
-    for (const edge of graphEdges) engine.setEdge(edge.source, edge.target, {}, edge.id)
-    dagre.layout(engine)
+  function motionDuration() {
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 180
+  }
 
-    const nodes: SkillFlowNode[] = graph.nodes.filter((node) => included.has(node.id)).map((node) => {
-      const position = engine.node(node.id)
-      return {
-        id: node.id,
-        type: 'skill',
-        position: { x: position.x - 105, y: position.y - 39 },
-        data: { node, children: children.get(node.id) ?? 0 },
-      }
+  useEffect(() => {
+    if (match) setFocusRequest({ id: match })
+  }, [match])
+
+  useEffect(() => {
+    if (!focusRequest || !flow.viewportInitialized) return
+    const place = layout.get(focusRequest.id)
+    if (!place) return
+    void flow.setCenter(place.x + place.width / 2, place.y + place.height / 2, {
+      zoom: Math.max(flow.getZoom(), 0.72), duration: motionDuration(),
     })
-    return { nodes, edges: graphEdges }
-  }, [expanded, graph, query, revealedNode])
+    setFocusRequest(null)
+  }, [focusRequest, layout, flow])
 
-  const nodes = useMemo<Node[]>(() => {
-    const neighbors = selected ? graph?.impact_map[selected] : undefined
-    const affected = new Set([
-      ...(impact === 'upstream' || impact === 'both' ? neighbors?.upstream ?? [] : []),
-      ...(impact === 'downstream' || impact === 'both' ? neighbors?.downstream ?? [] : []),
-    ])
-    const flagged = new Set(trace?.bottlenecks.map((entry) => entry.node_id))
-    return layout.nodes.map((node) => ({
-      ...node, selected: node.id === selected,
-      style: { opacity: impact !== 'off' && selected && node.id !== selected && !affected.has(node.id) ? 0.35 : 1 },
-      className: [flagged.has(node.id) && 'bottleneck-node', node.id === current && 'execution-node'].filter(Boolean).join(' '),
-    }))
-  }, [current, graph, impact, layout.nodes, selected, trace])
+  function navigate(id: string) {
+    selectNode(id)
+    setFocusRequest({ id })
+  }
 
-  const edges = useMemo<Edge[]>(() => {
-    const matching = previous === current ? [] : graph?.edges.filter(
-      (edge) => edge.source === previous && edge.target === current,
-    )
-    const activeEdge = matching?.length === 1 ? matching[0]?.id : undefined
-    return layout.edges.map((edge) => ({
-      id: edge.id, type: 'flowing', source: edge.source, target: edge.target, animated: edge.id === activeEdge,
-      style: { stroke: edge.id === activeEdge ? '#22D3EE' : (edgeColors[edge.kind] ?? '#627188'),
-        strokeWidth: edge.id === activeEdge ? 3 : 1.5 },
-    }))
-  }, [current, graph, layout.edges, previous])
+  function search(value: string) {
+    setQuery(value)
+    if (!value.trim()) {
+      setDebounced('')
+      setFocusRequest(null)
+    }
+  }
 
-  const offline = connection === 'offline'
-  const pending = analysisPending || analyzing
-  const heading = pending ? 'Analyzing source' : graph ? 'No matching nodes' :
-    preset ? 'Graph unavailable' : 'No graph loaded'
-  return (
+  function measure(changes: NodeChange<SkillFlowNode>[]) {
+    const measurements = changes.filter((change) => change.type === 'dimensions' && change.dimensions)
+    if (!measurements.length) return
+    setSizes((currentSizes) => {
+      let next: Map<string, Size> | undefined
+      for (const change of measurements) {
+        if (change.type !== 'dimensions' || !change.dimensions) continue
+        const width = Math.ceil(change.dimensions.width)
+        const height = Math.ceil(change.dimensions.height)
+        const old = currentSizes.get(change.id)
+        if (width === 0 || height === 0 || (old?.width === width && old.height === height)) continue
+        next ??= new Map(currentSizes)
+        next.set(change.id, { width, height })
+      }
+      return next ?? currentSizes
+    })
+  }
+
+  const nodes = useMemo<SkillFlowNode[]>(() => {
+    if (!index) return []
+    return visibleIds.flatMap((id) => {
+      const node = index.nodes.get(id)
+      const position = layout.get(id)
+      if (!node || !position) return []
+      const children = index.children.get(id) ?? []
+      const active = current === id
+      const impacted = impact?.enabled && impact.affected.has(id)
+      const bottleneck = flagByNode.get(id)
+      const matched = matchSet.has(id)
+      const dimmed = impact?.enabled && !active && id !== selected && !impacted
+      return [{
+        id, type: 'skill', position: { x: position.x, y: position.y }, selected: id === selected,
+        measured: sizes.get(id),
+        sourcePosition: direction === 'TB' ? Position.Bottom : Position.Right,
+        targetPosition: direction === 'TB' ? Position.Top : Position.Left,
+        ariaLabel: node.label + ', ' + node.kind + ', ' + node.file_path + ', line ' + node.start_line,
+        className: [active && 'execution-node', bottleneck && 'bottleneck-node', matched && 'matched-node',
+          impacted && 'impacted-node', dimmed && 'dimmed-node'].filter(Boolean).join(' '),
+        data: { node, children: children.length, canExpand: children.some((child) => {
+          const entry = index.nodes.get(child)
+          return entry ? atLevel(entry, level) : false
+        }), direction, active, matched, impacted: !!impacted, bottleneck },
+      }]
+    })
+  }, [index, visibleIds, layout, sizes, current, impact, flagByNode, matchSet, selected, direction, level])
+
+  const edges = useMemo<SkillFlowEdge[]>(() => {
+    if (!index) return []
+    const pointers: SkillFlowEdge[] = visibleIds.flatMap((child) => {
+      const parent = index.parents.get(child)
+      if (!parent || !visible.has(parent)) return []
+      return [{ id: 'containment:' + child, type: 'flowing', source: parent, target: child, focusable: false, selectable: false,
+        style: { stroke: '#64748b', strokeDasharray: '4 5', opacity: impact?.enabled ? 0.35 : 0.72 },
+        data: { direction, offset: 0, containment: true, label: 'Source containment' } }]
+    })
+    for (const { edge, offset } of routes) {
+      const [name, color] = relationship[edge.kind]
+      const label = edge.label ? name + ' · ' + edge.label : name
+      const animated = edge.id === activeRelationship
+      const related = impact?.enabled && impact.relationship(edge)
+      const stroke = animated ? '#22d3ee' : color
+      pointers.push({
+        id: 'relationship:' + edge.id, source: edge.source, target: edge.target, type: 'flowing',
+        ariaLabel: label + ': ' + index.nodes.get(edge.source)?.label + ' to ' + index.nodes.get(edge.target)?.label,
+        animated, zIndex: animated ? 3 : 1, selectable: false,
+        markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15 },
+        style: { stroke, strokeWidth: animated || related ? 2.6 : 1.6,
+          opacity: impact?.enabled && !related && !animated ? 0.30 : 1 },
+        data: { direction, offset, label, selfSize: edge.source === edge.target ? layout.get(edge.source) : undefined },
+      })
+    }
+    return pointers
+  }, [index, visibleIds, visible, routes, direction, impact, layout, activeRelationship])
+
+  const heading = pending ? 'Analyzing source' : graph ? 'No graph nodes' : preset ? 'Graph unavailable' : 'No graph loaded'
+  return <>
+    <CanvasToolbar index={index} direction={direction} setDirection={setDirection} query={query} setQuery={search}
+      resultIndex={resultIndex % Math.max(1, matches.length)} resultCount={matches.length}
+      advanceSearch={(offset) => {
+        setResultIndex((current) => matches.length ? (current + matches.length + offset) % matches.length : 0)
+        if (matches.length === 1 && match) setFocusRequest({ id: match })
+      }}
+      path={breadcrumb} selected={selected} focus={(id) => setFocusRequest({ id })} navigate={navigate}
+      zoom={(amount) => { void (amount > 0 ? flow.zoomIn : flow.zoomOut)({ duration: motionDuration() }) }}
+      fit={() => { void flow.fitView({ padding: 0.21, duration: motionDuration() }) }}
+      resetViewport={() => { void flow.setViewport(initialViewport, { duration: motionDuration() }) }}
+      showMinimap={showMinimap} toggleMinimap={() => setShowMinimap((shown) => !shown)}
+      expand={(id) => {
+        if (!index) return
+        const result = expandSubtree(index, expanded, id)
+        setExpanded(result.expanded)
+        setBranchNotice(result.truncated ? 'Subtree expansion reached its limit. Open remaining branches individually.' : null)
+      }}
+      collapse={() => { setExpanded(new Set()); search(''); selectNode(graph?.root_node_id ?? ''); setBranchNotice(null) }}
+      resetExploration={() => {
+        setExpanded(new Set(graph ? [graph.root_node_id] : []))
+        setRootLimit(rootPage)
+        search('')
+        setBranchNotice(null)
+        if (graph) navigate(graph.root_node_id)
+      }}
+      impact={impact} visibleCount={nodes.length} visibleRelationships={routes.length}
+      moreComponents={!!index && index.roots.length > rootLimit}
+      revealComponents={() => setRootLimit((limit) => limit + rootPage)} notice={notice} />
     <div className="canvas-viewport" ref={viewport} aria-label="Skill tree canvas" role="region">
-      {nodes.length > 0 ? (
-        <ReactFlow
-          key={graph?.root_node_id}
-          nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} fitView minZoom={0.2}
-          colorMode="dark" nodesDraggable={false} nodesConnectable={false} elementsSelectable
-          onNodeClick={(_event, node) => selectNode(node.id)}
-        >
-          <Background gap={24} size={1} color="#29364a" />
-          <Controls showInteractive={false} />
-        </ReactFlow>
-      ) : (
-        <div className="canvas-empty">
-          <div className="empty-symbol"><Network size={29} aria-hidden="true" /></div>
-          <h2>{heading}</h2>
-          <p>{pending ? 'Waiting for the analyzer to return a graph.' :
-            graph ? 'Try a different node label or source path.' :
+      {nodes.length > 0 ? <ReactFlow
+        nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+        onNodesChange={measure} fitView fitViewOptions={{ padding: 0.2 }} minZoom={0.12} maxZoom={2}
+        colorMode="dark" nodesDraggable={false} nodesConnectable={false} elementsSelectable
+        onNodeClick={(_event, node) => selectNode(node.id)}
+      >
+        <Background gap={24} size={1} color="#29364a" />
+        {showMinimap && <MiniMap ariaLabel="Skill tree minimap" position="top-right" pannable zoomable style={minimapSize}
+          maskColor="rgba(11,14,20,.74)"
+          nodeColor={(node) => node.selected ? '#22d3ee' : node.className?.includes('execution-node') ? '#fbbf24' : '#526887'} />}
+      </ReactFlow> : <div className="canvas-empty">
+        <div className="empty-symbol"><Network size={29} aria-hidden="true" /></div>
+        <h2>{heading}</h2>
+        <p>{pending ? 'Waiting for the analyzer to return a graph.' :
+          graph ? 'The analyzer returned no source nodes.' :
             offline ? 'Start the AURA backend, then reconnect to load a preset.' :
-            preset ? 'Retry analysis to load the selected preset.' : 'Choose a preset to explore its structure and execution.'}</p>
-          {offline && <button className="button" onClick={onRetry}>Retry connection</button>}
-          {!offline && !graph && preset && !pending &&
-            <button className="button" onClick={() => void useWorkspaceStore.getState().analyze()}>Retry analysis</button>}
-        </div>
-      )}
+              preset ? 'Retry analysis to load the selected preset.' : 'Choose a preset to explore its structure and execution.'}</p>
+        {offline && <button className="button" onClick={onRetry}>Retry connection</button>}
+        {!offline && !graph && preset && !pending &&
+          <button className="button" onClick={() => void useWorkspaceStore.getState().analyze()}>Retry analysis</button>}
+      </div>}
     </div>
-  )
+  </>
 }
