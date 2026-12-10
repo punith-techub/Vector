@@ -281,7 +281,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       const files = state.files.map((file) => file.path === path ? { ...file, content } : file)
       const edited = files.some((file, index) => file.content !== state.originalFiles[index]?.content)
       set({
-        ...invalidateTrace(state), files, edited, graph: null, analyzing: false,
+        ...invalidateTrace(state), files, edited, graph: null, selectedNodeId: null, analyzing: false,
         analysisPending: true, analysisError: null, sourceRevision: state.sourceRevision + 1,
         workspaceRevision: state.workspaceRevision + 1,
       })

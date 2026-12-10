@@ -1,10 +1,16 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Box, ChevronsUpDown } from 'lucide-react'
 import type { Preset } from '../../api/contracts'
 import { useWorkspaceStore } from '../../store/useWorkspaceStore'
 
-export function PresetSelector() {
+export function PresetSelector({ flushEditor, onLoad }: {
+  flushEditor?: () => Promise<void>
+  onLoad?: (id: string) => Promise<void>
+}) {
   const { preset, presets, connection, connectionError, inputDraftPending, edited, loadPreset, connect } = useWorkspaceStore()
+  const lock = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [switchError, setSwitchError] = useState('')
   const [pending, setPending] = useState<string | null>(null)
   const target = presets.find((item) => item.id === pending)
   const prompt = useId()
@@ -15,15 +21,35 @@ export function PresetSelector() {
     else grouped.set(item.category, [item])
   }
   const loading = connection === 'checking'
+
+  async function switchTo(id: string, confirmed = false) {
+    if (lock.current) return
+    lock.current = true
+    setBusy(true)
+    setSwitchError('')
+    const original = useWorkspaceStore.getState().originalFiles
+    try {
+      await flushEditor?.()
+      const current = useWorkspaceStore.getState()
+      if (current.originalFiles !== original) return
+      if (!confirmed && (current.inputDraftPending || current.edited)) {
+        setPending(id)
+        return
+      }
+      setPending(null)
+      void (onLoad ?? loadPreset)(id)
+    } catch (error) {
+      setSwitchError(error instanceof Error ? error.message : 'Could not switch presets.')
+    } finally {
+      lock.current = false
+      setBusy(false)
+    }
+  }
   return <div className="preset-selector">
     <label className="preset-picker" title={preset?.description}>
       <Box size={16} aria-hidden="true" />
-      <select aria-label="Preset" value={preset?.id ?? ''} disabled={loading || !presets.length || !!target}
-        onChange={(event) => {
-          const id = event.target.value
-          if (inputDraftPending || edited) setPending(id)
-          else void loadPreset(id)
-        }}>
+      <select aria-label="Preset" value={preset?.id ?? ''} disabled={loading || busy || !presets.length || !!target}
+        onChange={(event) => void switchTo(event.target.value)}>
         <option value="" disabled>{loading ? 'Loading presets…' : presets.length ? 'Select a preset' : 'No presets available'}</option>
         {Array.from(grouped, ([category, group]) => <optgroup key={category} label={category}>
           {group.map((item) => <option value={item.id} key={item.id}>
@@ -39,14 +65,12 @@ export function PresetSelector() {
       </span>
       <button type="button" className="button" onClick={() => void connect()}>Retry presets</button>
     </div>}
+    {switchError && <p className="preset-feedback" role="alert">{switchError}</p>}
     {target && <div className="preset-confirm" role="group" aria-labelledby={prompt}>
       <p id={prompt}>Switch to {target.title}? This discards {inputDraftPending && edited
         ? 'unapplied inputs and source edits' : edited ? 'source edits' : 'unapplied inputs'}.</p>
       <button type="button" className="button" onClick={() => setPending(null)}>Stay here</button>
-      <button type="button" className="button" onClick={() => {
-        setPending(null)
-        void loadPreset(target.id)
-      }}>Discard and switch</button>
+      <button type="button" className="button" disabled={busy} onClick={() => void switchTo(target.id, true)}>Discard and switch</button>
     </div>}
   </div>
 }

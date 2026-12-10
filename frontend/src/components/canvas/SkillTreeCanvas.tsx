@@ -22,13 +22,13 @@ const relationship = {
   uses_db: ['Database dependency', '#a78bfa'], uses_api: ['API dependency', '#a78bfa'],
 } as const
 
-type Props = { viewport: RefObject<HTMLDivElement>; onRetry: () => void }
+type Props = { viewport: RefObject<HTMLDivElement>; onRetry: () => void; onOpenSource?: (id: string) => void }
 
 export const SkillTreeCanvas = memo(function SkillTreeCanvas(props: Props) {
   return <ReactFlowProvider><GraphWorkspace {...props} /></ReactFlowProvider>
 })
 
-function GraphWorkspace({ viewport, onRetry }: Props) {
+function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
   const graph = useWorkspaceStore((state) => state.graph)
   const preset = useWorkspaceStore((state) => state.preset)
   const offline = useWorkspaceStore((state) => state.connection === 'offline')
@@ -236,7 +236,7 @@ function GraphWorkspace({ viewport, onRetry }: Props) {
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         onNodesChange={measure} fitView fitViewOptions={{ padding: 0.2 }} minZoom={0.12} maxZoom={2}
         colorMode="dark" nodesDraggable={false} nodesConnectable={false} elementsSelectable
-        onNodeClick={(_event, node) => selectNode(node.id)}
+        onNodeClick={(_event, node) => (onOpenSource ?? selectNode)(node.id)}
       >
         <Background gap={24} size={1} color="#29364a" />
         {showMinimap && <MiniMap ariaLabel="Skill tree minimap" position="top-right" pannable zoomable style={minimapSize}

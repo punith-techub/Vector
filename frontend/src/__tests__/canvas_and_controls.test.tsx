@@ -2,6 +2,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
+import { AssistantPanel, BottlenecksPanel, HardwarePanel, SourcePanel } from '../components/teammatePanels'
 import { api } from '../api/client'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
 import { binarySearch, graph, health } from './fixtures'
@@ -54,21 +55,21 @@ describe('AURA CodeViz foundation', () => {
     expect(fetch).toHaveBeenCalledWith('/api/health', expect.any(Object))
   })
 
-  it('switches missing inspector panels with the keyboard and mouse', async () => {
+  it('switches inspector panels with the keyboard and mouse', async () => {
     vi.spyOn(api, 'ping').mockRejectedValue(new Error('offline'))
     await render()
 
     const content = container.querySelector('[role="tabpanel"]')
-    expect(content?.textContent).toContain('Source unavailable')
+    expect(content?.textContent).toContain(SourcePanel ? 'No source loaded' : 'Source unavailable')
     await act(async () => {
       button('Source').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     })
-    expect(content?.textContent).toContain('Assistant unavailable')
+    expect(content?.textContent).toContain(AssistantPanel ? 'Assistant ready' : 'Assistant unavailable')
     expect(button('Assistant').getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(button('Assistant'))
 
     await act(async () => button('Bottlenecks').click())
-    expect(content?.textContent).toContain('Bottlenecks unavailable')
+    expect(content?.textContent).toContain(BottlenecksPanel ? 'No profile yet' : 'Bottlenecks unavailable')
     expect(button('Source').tabIndex).toBe(-1)
   })
 
@@ -83,7 +84,7 @@ describe('AURA CodeViz foundation', () => {
       drawer.open = true
       drawer.dispatchEvent(new Event('toggle'))
     })
-    expect(drawer?.textContent).toContain('Hardware unavailable')
+    expect(drawer?.textContent).toContain(HardwarePanel ? 'No execution' : 'Hardware unavailable')
   })
 
   it('recovers from an offline startup after Retry connection', async () => {
@@ -108,7 +109,7 @@ describe('AURA CodeViz foundation', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('presets could not be loaded')
     expect(container.querySelector('[role="status"]')?.textContent).toContain('Backend connected')
     await act(async () => button('Assistant').click())
-    expect(container.querySelector('[role="tabpanel"]')?.textContent).toContain('Assistant unavailable')
+    expect(container.querySelector('[role="tabpanel"]')?.textContent).toContain(AssistantPanel ? 'Assistant ready' : 'Assistant unavailable')
   })
 
   it('uses a real API request for preset analysis and rejects execution after an edit', async () => {

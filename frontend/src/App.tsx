@@ -1,27 +1,25 @@
-import { Component, useCallback, useEffect, useId, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, Download, GitBranch,
+  Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, GitBranch,
   Network, Play, Sparkles, SquareTerminal,
 } from 'lucide-react'
-import { runUnavailable, selectEditorStep, useWorkspaceStore } from './store/useWorkspaceStore'
+import { selectEditorStep, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
 import { InputTweakerPanel } from './components/controls/InputTweakerPanel'
 import { PresetSelector } from './components/controls/PresetSelector'
 import { PlaybackBar } from './components/controls/PlaybackBar'
-import { exportGraph } from './utils/exportGraph'
+import { exportGraph, exportHtml } from './utils/exportGraph'
+import { ExportMenu, type ExportFormat } from './components/controls/ExportMenu'
+import { createWorkspaceCommands, executionRestriction } from './utils/workspaceCommands'
+import { AssistantPanel, BottlenecksPanel, HardwarePanel, SourcePanel, clearAssistantConversation, flushMountedEditor } from './components/teammatePanels'
 
-const modules = import.meta.glob<Record<string, unknown>>('./components/{editor,ai,hardware}/*.tsx', { eager: true })
+const commands = createWorkspaceCommands(flushMountedEditor)
 const tabs = [
   { id: 'source', label: 'Source', icon: Code2 },
   { id: 'assistant', label: 'Assistant', icon: Sparkles },
   { id: 'bottlenecks', label: 'Bottlenecks', icon: Activity },
 ] as const
 type Tab = (typeof tabs)[number]['id']
-const panelNames = {
-  source: ['editor', 'CodeEditorPanel'],
-  assistant: ['ai', 'AIChatPanel'],
-  bottlenecks: ['ai', 'BottleneckPanel'],
-} as const
 
 class PanelBoundary extends Component<{ title: string; children: ReactNode }, { failed: boolean }> {
   state = { failed: false }
@@ -40,31 +38,25 @@ class PanelBoundary extends Component<{ title: string; children: ReactNode }, { 
   }
 }
 
-function TeammatePanel({ folder, name, title, props }: {
-  folder: string; name: string; title: string; props: Record<string, unknown>
-}) {
-  const file = modules['./components/' + folder + '/' + name + '.tsx']
-  if (!file) return <div className="module-state">
+function UnavailablePanel({ title }: { title: string }) {
+  return <div className="module-state">
     <div className="module-icon"><Box size={19} aria-hidden="true" /></div>
     <strong>{title} unavailable</strong>
     <p>This workspace module has not been integrated yet.</p>
   </div>
-
-  const panel = file[name] ?? file.default
-  if (!panel) throw new Error(name + ' has no named or default component export.')
-  const Panel = panel as ComponentType<Record<string, unknown>>
-  return <Panel {...props} />
 }
 
 export default function App() {
   const workspace = useWorkspaceStore()
   const { connect, preset, graph, trace, connection, running, analyzing, analysisPending,
-    files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, selectNode, navigateToStep,
-    editFile, run, setActiveFile,
+    files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, navigateToStep,
+    editFile, setActiveFile, loadPreset, originalFiles,
     cancelExecution, cancelAnalysis, analysisError, executionError, traceStale } = workspace
   const [tab, setTab] = useState<Tab>('source')
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const exportLock = useRef(false)
+  const [runError, setRunError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [transport, setTransport] = useState<'rest' | 'stream'>('rest')
   const viewport = useRef<HTMLDivElement>(null)
@@ -77,25 +69,61 @@ export default function App() {
 
   const backendReady = connection === 'connected' || connection === 'degraded'
   const hasGraph = Boolean(graph?.nodes.length)
-  const runReason = runUnavailable(workspace)
+  const runReason = executionRestriction(workspace)
   const canRun = backendReady && !runReason && !running && !analyzing && !analysisPending
   const activeStep = selectEditorStep(workspace)
   const selectedNode = graph?.nodes.find((node) => node.id === selectedNodeId) ?? null
   const connectionLabel = { checking: 'Connecting', connected: 'Backend connected',
     degraded: 'Backend degraded', offline: 'Backend offline' }[connection]
-  const [folder, componentName] = panelNames[tab]
   const tabLabel = tabs.find((item) => item.id === tab)?.label ?? 'Inspector'
-  const panelProps = {
-    source: {
-      files, activeFile, selectedNode: activeStep ? null : selectedNode, activeStep, onEditCode: editFile,
-      onCursorSelectNode: (id: string) => {
-        if (!selectEditorStep(useWorkspaceStore.getState())) selectNode(id)
-      },
-      onRunSandbox: () => void run(transport), onChangeFile: setActiveFile,
-    },
-    assistant: { graph, trace, selectedNodeId, onJumpToNode: selectNode, onApplySuggestedCode: editFile },
-    bottlenecks: { bottlenecks: trace?.bottlenecks ?? [], baselineTrace, currentTrace: trace, onJumpToNode: selectNode },
+  const jumpToSource = useCallback((id: string) => {
+    const state = useWorkspaceStore.getState()
+    if (state.analysisPending || state.analyzing || !state.graph?.nodes.some((node) => node.id === id)) return
+    state.selectNode(id)
+    setTab('source')
+  }, [])
+
+  async function runCurrent() {
+    setRunError(null)
+    try { await commands.run(transport) }
+    catch (error) { setRunError(error instanceof Error ? error.message : 'Execution could not start.') }
   }
+
+  function switchPreset(id: string) {
+    setRunError(null)
+    setExportError(null)
+    clearAssistantConversation()
+    return loadPreset(id)
+  }
+
+  async function applySuggestion(path: string, content: string) {
+    try {
+      await commands.flush()
+      const state = useWorkspaceStore.getState()
+      if (!graph || state.graph !== graph || state.sourceRevision !== workspace.sourceRevision) {
+        throw new Error('Source changed before the suggestion could be applied. Refresh the analysis and review it again.')
+      }
+      editFile(path, content)
+    } catch (error) {
+      setRunError(error instanceof Error ? error.message : 'The suggestion could not be applied.')
+    }
+  }
+
+  const sourcePanel = SourcePanel ? <SourcePanel files={files} originalFiles={originalFiles} activeFile={activeFile}
+    selectedNode={activeStep || analyzing || analysisPending ? null : selectedNode} activeStep={activeStep}
+    graph={analyzing || analysisPending ? null : graph} trace={trace} baselineTrace={baselineTrace}
+    editDebounceMs={0} onChangeFile={setActiveFile} onEditCode={editFile}
+    onCursorSelectNode={(id) => {
+      const state = useWorkspaceStore.getState()
+      if (!state.analyzing && !state.analysisPending && !state.followExecution) state.selectNode(id)
+    }}
+    onRunSandbox={runCurrent} /> : <UnavailablePanel title="Source" />
+  const assistantPanel = AssistantPanel ? <AssistantPanel graph={analyzing || analysisPending ? null : graph}
+    trace={traceStale ? null : trace} selectedNodeId={selectedNode?.id ?? null} onJumpToNode={jumpToSource}
+    onApplySuggestedCode={(path, code) => void applySuggestion(path, code)} /> : <UnavailablePanel title="Assistant" />
+  const bottleneckPanel = BottlenecksPanel ? <BottlenecksPanel bottlenecks={trace?.bottlenecks ?? []}
+    baselineTrace={baselineTrace} currentTrace={trace} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Bottlenecks" />
+  const inspector = { source: sourcePanel, assistant: assistantPanel, bottlenecks: bottleneckPanel }
 
   function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length,
@@ -108,15 +136,19 @@ export default function App() {
     tabButtons.current[next]?.focus()
   }
 
-  async function download(format: 'svg' | 'png') {
-    if (!viewport.current || exporting) return
+  async function download(format: ExportFormat) {
+    if (exportLock.current) return
+    exportLock.current = true
     setExporting(true)
     setExportError(null)
     try {
-      await exportGraph(viewport.current, format)
-    } catch {
-      setExportError('Graph export failed.')
+      if (format === 'html') await exportHtml(await commands.exportSnapshot())
+      else if (viewport.current) await exportGraph(viewport.current, format)
+      else throw new Error('Load a graph before exporting.')
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'Graph export failed.')
     } finally {
+      exportLock.current = false
       setExporting(false)
     }
   }
@@ -129,7 +161,7 @@ export default function App() {
           <span className="brand-mark"><Network size={19} aria-hidden="true" /></span>
           <span><strong>AURA CodeViz</strong><small>Vector workbench</small></span>
         </div>
-        <PresetSelector />
+        <PresetSelector flushEditor={commands.flush} onLoad={switchPreset} />
         <div className="top-actions">
           <span className={'connection ' + connection} role="status"><i />{connectionLabel}</span>
           {backendReady && !runReason && <select className="speed" aria-label="Execution transport"
@@ -140,16 +172,10 @@ export default function App() {
           {preset?.input_schema.executable === false ? <span className="lab-analysis-badge">Analysis only</span> :
             <button className="button run-button" disabled={!canRun} title={runReason ??
             (canRun ? 'Run the current workspace' : 'Wait for the current operation')}
-            onClick={() => void run(transport)}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>}
+            onClick={() => void runCurrent()}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>}
           {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
-          {hasGraph ? <details className="export-menu">
-            <summary className="button"><Download size={15} /> Export <ChevronDown size={13} /></summary>
-            <div className="export-options">
-              <button disabled={exporting} onClick={() => void download('svg')}>Download SVG</button>
-              <button disabled={exporting} onClick={() => void download('png')}>Download PNG</button>
-              <button disabled title="Backend report download still needs integration verification">Interactive HTML</button>
-            </div>
-          </details> : <button className="button" title="Load a graph to export" disabled><Download size={15} /> Export</button>}
+          <ExportMenu hasGraph={hasGraph} canRequestHtml={!!(preset && workspace.health?.routes.export)}
+            busy={exporting} onExport={(format) => void download(format)} />
         </div>
       </header>
 
@@ -159,22 +185,22 @@ export default function App() {
             <CircleAlert size={16} aria-hidden="true" />{analysisError}
             {hasGraph && <button className="button" onClick={() => void workspace.analyze()}>Retry analysis</button>}
           </div>}
-          {(executionError || exportError) && <div className="notice" role="alert">
-            <CircleAlert size={16} aria-hidden="true" />{[executionError, exportError].filter(Boolean).join(' ')}
+          {(executionError || runError || exportError) && <div className="notice" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />{[executionError, runError, exportError].filter(Boolean).join(' ')}
           </div>}
           {(analyzing || analysisPending) && <div className="operation-status" role="status">
             {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
             <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
           </div>}
-          <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} />
+          <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} onOpenSource={jumpToSource} />
           <InputTweakerPanel transport={transport} />
           <PlaybackBar openSource={openSource} />
           <details className="hardware" onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>
             <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>RAM &amp; CPU</small><ChevronDown size={16} /></summary>
             {hardwareOpen && <div className="hardware-body">
               <PanelBoundary title="Hardware">
-                <TeammatePanel folder="hardware" name="HardwareVizPanel" title="Hardware"
-                  props={{ trace, currentStepIndex, onSelectStep: navigateToStep, onJumpToNode: selectNode }} />
+                {HardwarePanel ? <HardwarePanel trace={trace} currentStepIndex={currentStepIndex}
+                  onSelectStep={navigateToStep} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Hardware" />}
               </PanelBoundary>
             </div>}
           </details>
@@ -195,7 +221,7 @@ export default function App() {
           <section className="inspector-content" role="tabpanel" id={panelId + '-panel'}
             aria-labelledby={panelId + '-' + tab} tabIndex={0}>
             <PanelBoundary key={tab + ':' + (preset?.id ?? '')} title={tabLabel}>
-              <TeammatePanel folder={folder} name={componentName} title={tabLabel} props={panelProps[tab]} />
+              {inspector[tab]}
             </PanelBoundary>
           </section>
         </aside>
