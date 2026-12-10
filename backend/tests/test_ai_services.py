@@ -201,6 +201,32 @@ def test_chat_fallback_on_live_order_app(order_app_live) -> None:
     _assert_citations_grounded(resp.json()["citations"], graph)
 
 
+def test_workflow_starts_at_entry_even_when_another_node_is_selected() -> None:
+    resp = client.post(
+        "/api/ai/chat",
+        json={
+            "question": "Explain customer-transaction flow",
+            "graph": SAMPLE_ORDER_APP_GRAPH.model_dump(),
+            "selected_node_id": "db.save_order",  # incidental selection (e.g. a bottleneck click)
+        },
+    )
+    answer = resp.json()["answer"]
+    assert answer.index("handle_create_order") < answer.index("save_order")
+    assert "1. `handle_create_order" in answer
+
+
+def test_workflow_honours_this_function() -> None:
+    resp = client.post(
+        "/api/ai/chat",
+        json={
+            "question": "Walk me through the flow of this function",
+            "graph": SAMPLE_ORDER_APP_GRAPH.model_dump(),
+            "selected_node_id": "pricing.compute_order_total",
+        },
+    )
+    assert "starting at `compute_order_total" in resp.json()["answer"]
+
+
 def test_chat_without_trace_and_blank_question_still_answers() -> None:
     resp = client.post("/api/ai/chat", json={"question": "", "graph": SAMPLE_BINARY_SEARCH_GRAPH.model_dump()})
     assert resp.status_code == 200

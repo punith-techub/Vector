@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { DiffEditor } from '@monaco-editor/react'
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { DiffEditor, type DiffOnMount } from '@monaco-editor/react'
 import { FlaskConical, RotateCcw, Sparkles, X } from 'lucide-react'
 import type { CodeFile, CodeGraphResponse, ExecutionTraceResponse } from '../../../../contracts/types'
 import { aiApi, type ExplainDiffResponse } from '../ai/aiApi'
@@ -47,6 +47,24 @@ function DeltaCell({ label, before, after, format, lowerIsBetter = true }: {
       {delta !== null && <div className={'font-mono text-[11px] ' + tone}>{signed(delta, Number.isInteger(delta) ? 0 : 1)}</div>}
     </div>
   )
+}
+
+/**
+ * @monaco-editor/react's DiffEditor disposes its text models before the diff widget on unmount,
+ * which makes Monaco throw "TextModel got disposed before DiffEditorWidget model got reset".
+ * This wrapper's cleanup runs first (React unmounts parents before children): it detaches the
+ * models from the widget and disposes them itself, leaving the library only the widget to dispose.
+ */
+function SafeDiffEditor(props: ComponentProps<typeof DiffEditor>) {
+  const editorRef = useRef<Parameters<DiffOnMount>[0] | null>(null)
+  useEffect(() => () => {
+    const editor = editorRef.current
+    const models = editor?.getModel()
+    editor?.setModel(null)
+    models?.original.dispose()
+    models?.modified.dispose()
+  }, [])
+  return <DiffEditor {...props} onMount={(editor, monaco) => { editorRef.current = editor; props.onMount?.(editor, monaco) }} />
 }
 
 export function RuntimeDeltaCard({ baseline, current }: { baseline: TraceStats | null; current: TraceStats | null }) {
@@ -121,7 +139,7 @@ export function CodeDiffModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="presentation"
+    <div className="nokey fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <div role="dialog" aria-modal="true" aria-labelledby="vx-diff-title"
         className="flex max-h-[92vh] w-[min(1100px,96vw)] flex-col gap-3 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--panel)] p-4 text-[var(--text)]">
@@ -154,7 +172,7 @@ export function CodeDiffModal({
             </div>
             {file && (
               <div className="h-[44vh] min-h-[220px] overflow-hidden rounded border border-[var(--line)]" data-testid="vx-diff-editor">
-                <DiffEditor original={originals[file.path] ?? ''} modified={file.content} language={monacoLanguage(file)}
+                <SafeDiffEditor original={originals[file.path] ?? ''} modified={file.content} language={monacoLanguage(file)}
                   theme="vs-dark" originalModelPath={'original://' + file.path} modifiedModelPath={'modified://' + file.path}
                   options={{ readOnly: true, renderSideBySide: true, minimap: { enabled: false }, fontSize: 12,
                     scrollBeyondLastLine: false, automaticLayout: true }} />
@@ -184,7 +202,9 @@ export function CodeDiffModal({
           {explanation && (
             <div className="rounded border border-[var(--line)] bg-[var(--canvas)] p-3 text-xs leading-relaxed" aria-live="polite">
               <div className="mb-1 flex items-center gap-2">
-                <span className={'font-semibold uppercase ' + (VERDICT_STYLE[explanation.verdict] ?? '')}>{explanation.verdict}</span>
+                {explanation.verdict !== 'unknown' && (
+                  <span className={'font-semibold uppercase ' + (VERDICT_STYLE[explanation.verdict] ?? '')}>{explanation.verdict}</span>
+                )}
                 <span className="rounded bg-[var(--surface)] px-1.5 text-[10px] text-[var(--muted)]">
                   {explanation.ai_mode === 'gemini' ? 'Gemini' : 'Offline fallback'}
                 </span>

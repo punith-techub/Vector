@@ -180,7 +180,9 @@ export function CodeEditorPanel({
 
   // ---- Execution playback (amber PC line) -------------------------------------------------
   const stepKey = activeStep ? activeStep.step_index + '@' + activeStep.file_path + ':' + activeStep.line : null
-  const followed = useRef<string | null>(null)
+  // Initialised to the step current at mount: the panel remounts on every Inspector tab switch,
+  // and re-following that same step would override an explicit jump (e.g. a bottleneck row click).
+  const followed = useRef<string | null>(stepKey)
   useEffect(() => {
     if (!activeStep) {
       followed.current = null
@@ -257,7 +259,10 @@ export function CodeEditorPanel({
   const nodeHere = selectedNode && samePath(selectedNode.file_path, activePath)
 
   return (
-    <div className="flex h-full min-h-[360px] flex-col" data-testid="code-editor-panel">
+    // `nokey`: React Flow's window keydown handler preventDefaults Space (pan) and Backspace (delete)
+    // unless the target is an input/contenteditable or inside `.nokey`. Monaco's EditContext <div>
+    // is neither, so without this class users could not type spaces or delete in the editor.
+    <div className="nokey flex h-full min-h-[360px] flex-col" data-testid="code-editor-panel">
       <FileTabBar files={files} activeFile={activePath} dirtyPaths={dirtyPaths} onSelect={onChangeFile} />
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--line)] px-2 py-1.5 text-[11px]">
         {selectedNode ? (

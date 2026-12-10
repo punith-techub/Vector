@@ -237,6 +237,14 @@ describe('CodeEditorPanel bidirectional sync', () => {
     expect(diff?.getAttribute('data-modified')).toBe(edited)
   })
 
+  it('opts the editor out of React Flow hotkeys (Space/Backspace must reach Monaco)', async () => {
+    await render(<CodeEditorPanel {...editorProps()} />)
+    const panel = byTestId('code-editor-panel')[0]
+    expect(panel?.classList.contains('nokey')).toBe(true)
+    // React Flow's isInputDOMNode() treats anything inside `.nokey` as a text input.
+    expect(byTestId('monaco')[0]?.closest('.nokey')).toBe(panel)
+  })
+
   it('Test Edit in Sandbox calls onRunSandbox', async () => {
     const props = editorProps()
     await render(<CodeEditorPanel {...props} />)

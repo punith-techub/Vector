@@ -84,18 +84,19 @@ def _detect_intent(question: str) -> str:
 
 def _target_node(
     graph: CodeGraphResponse, question: str, selected_node_id: Optional[str]
-) -> Optional[GraphNode]:
+) -> tuple[Optional[GraphNode], str]:
+    """Return (node, how) where how is 'referential', 'question', 'selected' or 'none'."""
     index = node_index(graph)
     prefer_modules = bool(re.search(r"\bmodules?\b|\bfiles?\b", question.lower()))
     matched = match_question_nodes(graph, question, prefer_modules=prefer_modules)
     referential = re.search(r"\b(this|selected|current|here)\b", question.lower())
     if referential and selected_node_id in index:
-        return index[selected_node_id]  # "this function" means the selection
+        return index[selected_node_id], "referential"  # "this function" means the selection
     if matched:
-        return matched[0]
+        return matched[0], "question"
     if selected_node_id in index:
-        return index[selected_node_id]
-    return None
+        return index[selected_node_id], "selected"
+    return None, "none"
 
 
 def _out_edges(graph: CodeGraphResponse) -> dict[str, list[tuple[str, str]]]:
@@ -338,10 +339,12 @@ def fallback_answer(request: AIChatRequest) -> AIChatResponse:
             citations=[],
             ai_mode="deterministic_fallback",
         )
-    target = _target_node(graph, question, request.selected_node_id)
+    target, how = _target_node(graph, question, request.selected_node_id)
     intent = _detect_intent(question) if question else "overview"
     if intent == "workflow":
-        answer, citations = _workflow_answer(graph, target)
+        # A flow question starts at the entry point unless it names a node or says "this ...";
+        # an incidental Skill-Tree selection must not reorder the whole workflow.
+        answer, citations = _workflow_answer(graph, target if how in ("question", "referential") else None)
     elif intent == "impact":
         answer, citations = _impact_answer(graph, target, question)
     elif intent == "performance":
