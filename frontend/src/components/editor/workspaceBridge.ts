@@ -15,6 +15,7 @@ import type {
 } from '../../../../contracts/types'
 
 interface WorkspaceView {
+  preset?: { id?: string | null } | null
   graph?: CodeGraphResponse | null
   trace?: ExecutionTraceResponse | null
   baselineTrace?: ExecutionTraceResponse | null
@@ -22,12 +23,15 @@ interface WorkspaceView {
   originalFiles?: CodeFile[]
   analyzing?: boolean
   analysisPending?: boolean // Jeevan's debounced-analysis flag (absent on main's store)
+  playbackEpoch?: number
 }
 
 function view(state: unknown): WorkspaceView {
   return (state ?? {}) as WorkspaceView
 }
 
+export const useWorkspacePresetId = () => useWorkspaceStore((s) => view(s).preset?.id ?? null)
+export const useWorkspaceEpoch = () => useWorkspaceStore((s) => view(s).playbackEpoch ?? 0)
 export const useWorkspaceGraph = () => useWorkspaceStore((s) => view(s).graph ?? null)
 export const useWorkspaceTrace = () => useWorkspaceStore((s) => view(s).trace ?? null)
 export const useWorkspaceBaselineTrace = () => useWorkspaceStore((s) => view(s).baselineTrace ?? null)
@@ -38,6 +42,27 @@ export const useWorkspaceOriginalFiles = () => useWorkspaceStore((s) => view(s).
 // props from an older render (e.g. a debounce firing after a preset switch).
 export function readWorkspaceFiles(): CodeFile[] | undefined {
   return view(useWorkspaceStore.getState()).files
+}
+
+export function readWorkspaceScope(): { presetId: string | null; epoch: number } {
+  const state = view(useWorkspaceStore.getState())
+  return { presetId: state.preset?.id ?? null, epoch: state.playbackEpoch ?? 0 }
+}
+
+/** Subscribe to preset/session resets so in-flight AI work can abort across tab switches. */
+export function subscribeWorkspaceSessionReset(onReset: () => void): () => void {
+  let lastPresetId = view(useWorkspaceStore.getState()).preset?.id ?? null
+  let lastEpoch = view(useWorkspaceStore.getState()).playbackEpoch ?? 0
+  return useWorkspaceStore.subscribe((nextState) => {
+    const next = view(nextState)
+    const nextPresetId = next.preset?.id ?? null
+    const nextEpoch = next.playbackEpoch ?? 0
+    if (nextPresetId !== lastPresetId || nextEpoch !== lastEpoch) {
+      lastPresetId = nextPresetId
+      lastEpoch = nextEpoch
+      onReset()
+    }
+  })
 }
 
 /** True while the workspace is (re-)analyzing, i.e. graph line ranges may not match the editor. */

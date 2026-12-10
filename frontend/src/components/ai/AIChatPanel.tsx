@@ -7,9 +7,11 @@ import type {
   GraphNode,
 } from '../../../../contracts/types'
 import { findNarrowestNode, samePath, spliceLines } from '../editor/editorSync'
-import { useWorkspaceFiles } from '../editor/workspaceBridge'
+import {
+  readWorkspaceScope, useWorkspaceEpoch, useWorkspaceFiles, useWorkspacePresetId,
+} from '../editor/workspaceBridge'
 import { aiApi } from './aiApi'
-import { useAiSession, type ChatMessage } from './aiSessionStore'
+import { startAiRequest, useAiSession, type ChatMessage } from './aiSessionStore'
 import { ImpactSummaryCard } from './ImpactSummaryCard'
 
 export interface AIChatPanelProps {
@@ -18,6 +20,7 @@ export interface AIChatPanelProps {
   selectedNodeId: string | null
   onJumpToNode: (nodeId: string) => void
   onApplySuggestedCode: (path: string, content: string) => void
+  workspaceRevision?: number
 }
 
 export const PROMPT_CHIPS = [
@@ -81,19 +84,46 @@ function MessageBody({ message, graph, onJump }: { message: ChatMessage; graph: 
 }
 
 /** Natural-language Q&A grounded in the verified graph, with citation pills and impact summary. */
-export function AIChatPanel({ graph, trace, selectedNodeId, onJumpToNode, onApplySuggestedCode }: AIChatPanelProps) {
-  const { messages, pending, groups, groupsFor, groupsPending, push, clearChat } = useAiSession()
+export function AIChatPanel({
+  graph, trace, selectedNodeId, onJumpToNode, onApplySuggestedCode, workspaceRevision,
+}: AIChatPanelProps) {
+  const { messages, pending, groups, groupsFor, groupsPending, push, syncScope, clearChat } = useAiSession()
   const files = useWorkspaceFiles()
+  const storePresetId = useWorkspacePresetId()
+  const storeEpoch = useWorkspaceEpoch()
   const [question, setQuestion] = useState('')
   const [openGroup, setOpenGroup] = useState<string | null>(null)
   const listEnd = useRef<HTMLDivElement>(null)
   const nodesById = new Map((graph?.nodes ?? []).map((n) => [n.id, n]))
+  const activeProject = storePresetId ?? graph?.project_id ?? null
+  const scopeKey = activeProject !== null || workspaceRevision !== undefined
+    ? `${activeProject ?? ''}:${storeEpoch}:${workspaceRevision ?? 0}`
+    : null
+  const latestScope = useRef(scopeKey)
+  latestScope.current = scopeKey
 
+  useEffect(() => { syncScope(scopeKey) }, [scopeKey, syncScope])
   useEffect(() => { listEnd.current?.scrollIntoView?.({ block: 'end' }) }, [messages.length, pending])
+
+  function isRequestCurrent(req: ReturnType<typeof startAiRequest>, startedScope: {
+    scopeKey: string | null
+    presetId: string | null
+    epoch: number
+  }): boolean {
+    if (req.signal.aborted || useAiSession.getState().revision !== req.revision) return false
+    const live = readWorkspaceScope()
+    if (live.presetId !== startedScope.presetId || live.epoch !== startedScope.epoch) return false
+    if (latestScope.current !== null && startedScope.scopeKey !== null && latestScope.current !== startedScope.scopeKey) {
+      return false
+    }
+    return true
+  }
 
   async function ask(text: string) {
     const trimmed = text.trim()
     if (!trimmed || !graph || useAiSession.getState().pending) return
+    const startedScope = { scopeKey, ...readWorkspaceScope() }
+    const req = startAiRequest()
     push({ role: 'user', text: trimmed, nodeId: selectedNodeId })
     setQuestion('')
     useAiSession.setState({ pending: true })
@@ -103,25 +133,37 @@ export function AIChatPanel({ graph, trace, selectedNodeId, onJumpToNode, onAppl
         graph,
         ...(trace ? { trace } : {}),
         ...(selectedNodeId ? { selected_node_id: selectedNodeId } : {}),
-      })
+      }, req.signal)
+      if (!isRequestCurrent(req, startedScope)) return
       push({ role: 'assistant', text: response.answer, citations: response.citations, aiMode: response.ai_mode, nodeId: selectedNodeId })
     } catch (error) {
+      if (!isRequestCurrent(req, startedScope)) return
       push({ role: 'error', text: error instanceof Error ? error.message : 'The AI request failed.' })
     } finally {
-      useAiSession.setState({ pending: false })
+      req.finish()
+      if (isRequestCurrent(req, startedScope)) {
+        useAiSession.setState({ pending: false })
+      }
     }
   }
 
   async function nameGroups() {
     if (!graph || useAiSession.getState().groupsPending) return
+    const startedScope = { scopeKey, ...readWorkspaceScope() }
+    const req = startAiRequest()
     useAiSession.setState({ groupsPending: true })
     try {
-      const result = await aiApi.group(graph)
+      const result = await aiApi.group(graph, req.signal)
+      if (!isRequestCurrent(req, startedScope)) return
       useAiSession.setState({ groups: result, groupsFor: graph.project_id + ':' + graph.root_node_id })
     } catch (error) {
+      if (!isRequestCurrent(req, startedScope)) return
       push({ role: 'error', text: error instanceof Error ? error.message : 'Grouping failed.' })
     } finally {
-      useAiSession.setState({ groupsPending: false })
+      req.finish()
+      if (isRequestCurrent(req, startedScope)) {
+        useAiSession.setState({ groupsPending: false })
+      }
     }
   }
 

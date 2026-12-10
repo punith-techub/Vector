@@ -143,4 +143,31 @@ describe('Vector workbench foundation', () => {
     await useWorkspaceStore.getState().run()
     expect(fetch.mock.calls.map((call) => call[0])).toContain('/api/execute')
   })
+
+  it('forwards the central workspace safety gate to the editor Test Edit in Sandbox button', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string) => {
+        if (input === '/api/health') {
+          return Promise.resolve(Response.json({ ...health, docker_available: false, sandbox_modes: ['local_isolated', 'c_vm'] }))
+        }
+        if (input === '/api/presets') return Promise.resolve(Response.json([binarySearch]))
+        if (input === '/api/analyze') return Promise.resolve(Response.json(graph))
+        return Promise.resolve(new Response(null, { status: 404 }))
+      }),
+    )
+    await useWorkspaceStore.getState().connect()
+    await useWorkspaceStore.getState().loadPreset(binarySearch.id)
+    useWorkspaceStore.getState().editFile(binarySearch.entry_file, '# edited python without docker')
+    useWorkspaceStore.getState().cancelAnalysis()
+
+    await act(async () => {
+      root.render(<App />)
+      await Promise.resolve()
+    })
+    expect(button('Run Sandbox').disabled).toBe(true)
+    const editorRun = button('Test Edit in Sandbox')
+    expect(editorRun.disabled).toBe(true)
+    expect(editorRun.title).toContain('Docker isolation')
+  })
 })

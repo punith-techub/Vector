@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Activity, CheckCircle2, Gauge, Lightbulb, Sparkles } from 'lucide-react'
 import type {
   BottleneckReport,
@@ -7,10 +7,10 @@ import type {
 } from '../../../../contracts/types'
 import { RuntimeDeltaCard } from '../editor/CodeDiffModal'
 import { formatBytes, formatMicros, normalizePath, traceStats } from '../editor/editorSync'
-import { useWorkspaceGraph } from '../editor/workspaceBridge'
+import { readWorkspaceScope, useWorkspaceGraph } from '../editor/workspaceBridge'
 import { ModeBadge } from './AIChatPanel'
 import { aiApi } from './aiApi'
-import { useAiSession } from './aiSessionStore'
+import { startAiRequest, useAiSession } from './aiSessionStore'
 
 export interface BottleneckPanelProps {
   bottlenecks?: BottleneckReport[] | null
@@ -42,17 +42,32 @@ export function BottleneckPanel({ bottlenecks, baselineTrace, currentTrace, onJu
   const resolved = (baselineTrace?.bottlenecks ?? []).filter((b) => b.severity !== 'low' && !currentKeys.has(lineKey(b)))
   const visible = showAll ? reports : reports.slice(0, 8)
   const adviceIsCurrent = advice && adviceFor === currentTrace
+  const latestTrace = useRef(currentTrace)
+  latestTrace.current = currentTrace
 
   async function explain() {
     if (!currentTrace || useAiSession.getState().advicePending) return
+    const targetTrace = currentTrace
+    const startedScope = readWorkspaceScope()
+    const req = startAiRequest()
+    const isCurrent = () => {
+      if (req.signal.aborted || useAiSession.getState().revision !== req.revision) return false
+      const live = readWorkspaceScope()
+      return live.presetId === startedScope.presetId && live.epoch === startedScope.epoch && latestTrace.current === targetTrace
+    }
     useAiSession.setState({ advicePending: true, adviceError: null })
     try {
-      const result = await aiApi.bottlenecks({ trace: currentTrace, graph })
-      useAiSession.setState({ advice: result, adviceFor: currentTrace })
+      const result = await aiApi.bottlenecks({ trace: targetTrace, graph }, req.signal)
+      if (!isCurrent()) return
+      useAiSession.setState({ advice: result, adviceFor: targetTrace })
     } catch (error) {
+      if (!isCurrent()) return
       useAiSession.setState({ adviceError: error instanceof Error ? error.message : 'AI advice failed.' })
     } finally {
-      useAiSession.setState({ advicePending: false })
+      req.finish()
+      if (isCurrent()) {
+        useAiSession.setState({ advicePending: false })
+      }
     }
   }
 

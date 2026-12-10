@@ -374,6 +374,50 @@ describe('CodeEditorPanel ↔ workspace integration', () => {
     await render(<CodeEditorPanel {...props} selectedNode={nodes[2] as GraphNode} />)
     expect(monaco.editor?.revealLineInCenter).toHaveBeenCalledWith(8)
   })
+
+  it('respects the central workspace canRunSandbox gate in both toolbar and Diff modal', async () => {
+    const onRunSandbox = vi.fn()
+    const editedFiles = files.map((f) => (f.path === 'api.py' ? { ...f, content: editedApi } : f))
+    await render(
+      <CodeEditorPanel
+        {...editorProps({
+          files: editedFiles,
+          originalFiles: files,
+          onRunSandbox,
+          canRunSandbox: false,
+          runDisabledReason: 'Edited source requires a sandbox that guarantees Docker isolation.',
+        })}
+      />,
+    )
+    const toolbarRun = buttonByText('Test Edit in Sandbox')
+    expect(toolbarRun.disabled).toBe(true)
+    expect(toolbarRun.title).toContain('Docker isolation')
+    await act(async () => toolbarRun.click())
+    expect(onRunSandbox).not.toHaveBeenCalled()
+
+    await act(async () => buttonByText('Diff').click())
+    const runButtons = [...container.querySelectorAll('button')].filter((b) =>
+      b.textContent?.includes('Test Edit in Sandbox'),
+    )
+    expect(runButtons.length).toBe(2)
+    runButtons.forEach((btn) => {
+      expect(btn.disabled).toBe(true)
+      expect(btn.title).toContain('Docker isolation')
+    })
+
+    await render(
+      <CodeEditorPanel
+        {...editorProps({
+          files: editedFiles,
+          originalFiles: files,
+          onRunSandbox,
+          canRunSandbox: true,
+        })}
+      />,
+    )
+    await act(async () => buttonByText('Test Edit in Sandbox').click())
+    expect(onRunSandbox).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('AIChatPanel', () => {
@@ -457,6 +501,63 @@ describe('AIChatPanel', () => {
     await render(<AIChatPanel graph={null} trace={null} selectedNodeId={null} onJumpToNode={vi.fn()} onApplySuggestedCode={vi.fn()} />)
     expect(container.textContent).toContain('Load a preset')
   })
+
+  it('cancels and discards in-flight AI replies when switching presets or workspace revisions', async () => {
+    let resolveStale!: (value: Response) => void
+    let capturedSignal: AbortSignal | undefined
+    const fetch = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if (!capturedSignal) {
+        capturedSignal = init?.signal as AbortSignal | undefined
+        return new Promise<Response>((resolve) => {
+          resolveStale = resolve
+        })
+      }
+      return Promise.resolve(jsonResponse({ ...answer, answer: 'Fresh workspace reply [api.py:12].' }))
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    await render(
+      <AIChatPanel
+        graph={graph}
+        trace={null}
+        selectedNodeId="api.handle_create_order"
+        workspaceRevision={1}
+        onJumpToNode={vi.fn()}
+        onApplySuggestedCode={vi.fn()}
+      />,
+    )
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    expect(useAiSession.getState().pending).toBe(true)
+    expect(capturedSignal?.aborted).toBe(false)
+    expect(container.querySelectorAll('[data-role="user"]').length).toBe(1)
+
+    // Switch to a different preset/revision before the old AI request settles.
+    const nextGraph: CodeGraphResponse = { ...graph, project_id: 'c-dynamic-memory' }
+    await render(
+      <AIChatPanel
+        graph={nextGraph}
+        trace={null}
+        selectedNodeId={null}
+        workspaceRevision={2}
+        onJumpToNode={vi.fn()}
+        onApplySuggestedCode={vi.fn()}
+      />,
+    )
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(useAiSession.getState().pending).toBe(false)
+    expect(container.querySelectorAll('[data-role]').length).toBe(0)
+
+    // Late resolution from the old workspace must never leak into the new workspace.
+    resolveStale(jsonResponse({ ...answer, answer: 'STALE_OLD_PRESET_ANSWER' }))
+    await flush()
+    expect(container.textContent).not.toContain('STALE_OLD_PRESET_ANSWER')
+    expect(useAiSession.getState().messages).toEqual([])
+
+    // The new workspace can send AI questions cleanly.
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    await flush()
+    expect(container.textContent).toContain('Fresh workspace reply')
+  })
 })
 
 describe('BottleneckPanel', () => {
@@ -510,5 +611,42 @@ describe('BottleneckPanel', () => {
   it('asks for a run when there is no trace', async () => {
     await render(<BottleneckPanel bottlenecks={[]} baselineTrace={null} currentTrace={null} onJumpToNode={vi.fn()} />)
     expect(container.textContent).toContain('Run the sandbox')
+  })
+
+  it('cancels in-flight AI bottleneck advice requests when session resets', async () => {
+    let resolveStale!: (value: Response) => void
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal as AbortSignal | undefined
+        return new Promise<Response>((resolve) => {
+          resolveStale = resolve
+        })
+      }),
+    )
+    await render(
+      <BottleneckPanel bottlenecks={current.bottlenecks} baselineTrace={null} currentTrace={current} onJumpToNode={vi.fn()} />,
+    )
+    await act(async () => buttonByText('Explain with AI').click())
+    expect(useAiSession.getState().advicePending).toBe(true)
+    expect(capturedSignal?.aborted).toBe(false)
+
+    await act(async () => {
+      useAiSession.getState().clearChat()
+    })
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(useAiSession.getState().advicePending).toBe(false)
+
+    resolveStale(
+      jsonResponse({
+        summary: 'STALE_BOTTLENECK_ADVICE',
+        items: [],
+        citations: [],
+        ai_mode: 'deterministic_fallback',
+      }),
+    )
+    await flush()
+    expect(useAiSession.getState().advice).toBeNull()
   })
 })

@@ -20,6 +20,8 @@ export interface EditorProps {
   onEditCode: Edit
   onCursorSelectNode: Jump
   onRunSandbox: () => Promise<void>
+  canRunSandbox?: boolean
+  runDisabledReason?: string | null
 }
 export interface AssistantProps {
   graph: Graph
@@ -27,6 +29,7 @@ export interface AssistantProps {
   selectedNodeId: string | null
   onJumpToNode: Jump
   onApplySuggestedCode: Edit
+  workspaceRevision?: number
 }
 export interface BottleneckProps {
   bottlenecks: BottleneckReport[]

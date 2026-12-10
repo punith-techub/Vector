@@ -32,6 +32,10 @@ export interface CodeEditorPanelProps {
   activeStep: TraceStep | null
   onCursorSelectNode: (nodeId: string) => void
   onRunSandbox: () => void | Promise<void>
+  /** Central workspace Run-availability gate (false disables the editor's Run buttons). */
+  canRunSandbox?: boolean
+  /** Optional explanation shown on hover when `canRunSandbox` is false. */
+  runDisabledReason?: string | null
   /** Optional overrides; when omitted they are read from the workspace store. */
   graph?: CodeGraphResponse | null
   trace?: ExecutionTraceResponse | null
@@ -57,6 +61,7 @@ const NODE_DECORATION ={ isWholeLine: true, className: 'vx-node-range', linesDec
  */
 export function CodeEditorPanel({
   files, activeFile, onChangeFile, onEditCode, selectedNode, activeStep, onCursorSelectNode, onRunSandbox,
+  canRunSandbox = true, runDisabledReason,
   graph: graphProp, trace: traceProp, baselineTrace: baselineProp, originalFiles: originalFilesProp,
   editDebounceMs = 150,
 }: CodeEditorPanelProps) {
@@ -294,6 +299,7 @@ export function CodeEditorPanel({
   }
 
   async function runSandbox() {
+    if (!canRunSandbox || running) return
     flushAll()
     setRunning(true)
     try {
@@ -346,8 +352,8 @@ export function CodeEditorPanel({
             title="Select the node's lines to edit them"><Crosshair size={12} /> Focus</button>
           <button type="button" className="button !min-h-[26px] !px-2" onClick={() => { flushAll(); setDiffOpen(true) }}
             title="Compare original vs edited code"><FileDiff size={12} /> Diff{dirtyPaths.size ? ' (' + dirtyPaths.size + ')' : ''}</button>
-          <button type="button" className="button !min-h-[26px] !px-2" disabled={running} onClick={() => void runSandbox()}
-            title="Run the current code in the sandbox"><FlaskConical size={12} /> {running ? 'Running…' : 'Test Edit in Sandbox'}</button>
+          <button type="button" className="button !min-h-[26px] !px-2" disabled={running || !canRunSandbox} onClick={() => void runSandbox()}
+            title={!canRunSandbox ? (runDisabledReason || 'Execution is disabled by the workspace safety gate.') : 'Run the current code in the sandbox'}><FlaskConical size={12} /> {running ? 'Running…' : 'Test Edit in Sandbox'}</button>
         </span>
       </div>
       <div className="min-h-0 flex-1">
@@ -380,6 +386,8 @@ export function CodeEditorPanel({
         baselineTrace={baselineTrace}
         currentTrace={trace}
         running={running}
+        canRunSandbox={canRunSandbox}
+        runDisabledReason={runDisabledReason}
         onRunSandbox={() => void runSandbox()}
         onRevertFile={revertFile}
         onJumpToNode={onCursorSelectNode}

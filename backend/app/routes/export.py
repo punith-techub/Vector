@@ -141,9 +141,9 @@ def build_interactive_html(req: ExportRequest) -> str:
     """Build a zero-dependency self-contained single-file Interactive HTML report."""
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     title_escaped = html.escape(req.title)
-    svg_block = req.svg_markup.strip() if (req.svg_markup and "<svg" in req.svg_markup) else _render_fallback_svg(req.graph)
-    # Strip any embedded script tags from externally supplied SVG for safety.
-    svg_block = re.sub(r"<script\b[^>]*>.*?</script>", "", svg_block, flags=re.IGNORECASE | re.DOTALL)
+    # Always render the graph SVG server-side so untrusted caller-supplied svg_markup cannot
+    # inject active scripts, event handlers, foreignObject HTML, or external URIs.
+    svg_block = _render_fallback_svg(req.graph)
 
     payload_json = _json_for_script(
         {
@@ -165,7 +165,7 @@ def build_interactive_html(req: ExportRequest) -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{title_escaped} — Vector Export</title>
+  <title>{title_escaped} — Vector Report</title>
   <style>
     :root {{
       --bg: #0B0E14;
@@ -253,7 +253,7 @@ def build_interactive_html(req: ExportRequest) -> str:
       <div class="brand">Vector — {title_escaped}</div>
       <div class="meta">Language: <span class="mono">{html.escape(req.graph.language)}</span> · Nodes: {len(req.graph.nodes)} · Edges: {len(req.graph.edges)} · Generated: {generated_at}</div>
     </div>
-    <div class="meta">Interactive Offline Architecture &amp; Sandbox Report</div>
+    <div class="meta">Vector Interactive Architecture &amp; Sandbox Report · Team AURA</div>
   </header>
 
   <section class="metrics">
@@ -288,13 +288,37 @@ def build_interactive_html(req: ExportRequest) -> str:
     </aside>
   </main>
 
+  <footer class="meta" style="padding:12px 24px 24px;border-top:1px solid var(--border);margin-top:8px;">
+    Vector · Interactive Code, Memory &amp; CPU Workbench · Built by Team AURA
+  </footer>
+
   <script>
     const REPORT = {payload_json};
     const nodesById = Object.fromEntries((REPORT.graph.nodes || []).map(n => [n.id, n]));
     const filesByPath = Object.fromEntries((REPORT.files || []).map(f => [f.path, f.content]));
 
     function esc(s) {{
-      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+    }}
+
+    function renderImpactList(host, ids, prefix) {{
+      if (!host) return;
+      if (!ids || !ids.length) {{
+        const empty = document.createElement('span');
+        empty.className = 'meta';
+        empty.textContent = 'None';
+        host.appendChild(empty);
+        return;
+      }}
+      ids.forEach(rawId => {{
+        const targetId = String(rawId ?? '');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pill mono';
+        btn.textContent = `${{prefix}} ${{targetId}}`;
+        btn.addEventListener('click', () => selectNode(targetId));
+        host.appendChild(btn);
+      }});
     }}
 
     function selectNode(nodeId) {{
@@ -316,9 +340,8 @@ def build_interactive_html(req: ExportRequest) -> str:
       }} else {{
         codeHtml = esc(node.code_snippet || '(no source snippet)');
       }}
-      const upPills = (impact.upstream || []).map(id => `<span class="pill mono" onclick="selectNode('${{esc(id)}}')">↑ ${{esc(id)}}</span>`).join('') || '<span class="meta">None</span>';
-      const downPills = (impact.downstream || []).map(id => `<span class="pill mono" onclick="selectNode('${{esc(id)}}')">↓ ${{esc(id)}}</span>`).join('') || '<span class="meta">None</span>';
-      document.getElementById('drawer-content').innerHTML = `
+      const drawer = document.getElementById('drawer-content');
+      drawer.innerHTML = `
         <div style="margin-bottom:8px;">
           <strong style="font-size:15px;">${{esc(node.label)}}</strong>
           <span class="badge sev-low mono" style="margin-left:6px;">${{esc(node.kind)}}</span>
@@ -328,10 +351,12 @@ def build_interactive_html(req: ExportRequest) -> str:
         <div class="card-label">Source Code</div>
         <pre class="code-box mono">${{codeHtml}}</pre>
         <div class="card-label" style="margin-top:10px;">Upstream Impact</div>
-        <div class="node-pills" style="margin-top:6px;">${{upPills}}</div>
+        <div id="drawer-upstream" class="node-pills" style="margin-top:6px;"></div>
         <div class="card-label">Downstream Impact</div>
-        <div class="node-pills" style="margin-top:6px;">${{downPills}}</div>
+        <div id="drawer-downstream" class="node-pills" style="margin-top:6px;"></div>
       `;
+      renderImpactList(document.getElementById('drawer-upstream'), impact.upstream || [], '↑');
+      renderImpactList(document.getElementById('drawer-downstream'), impact.downstream || [], '↓');
     }}
 
     const pillsHost = document.getElementById('node-pills');
@@ -380,9 +405,9 @@ def build_interactive_html(req: ExportRequest) -> str:
         }}).join('');
         traceBody.innerHTML = `
           <div class="scrubber">
-            <button class="btn" onclick="window.__setStep(${{stepIdx - 1}})">Prev</button>
-            <input type="range" min="0" max="${{trace.steps.length - 1}}" value="${{stepIdx}}" oninput="window.__setStep(Number(this.value))" />
-            <button class="btn" onclick="window.__setStep(${{stepIdx + 1}})">Next</button>
+            <button type="button" class="btn" data-step-nav="prev">Prev</button>
+            <input type="range" min="0" max="${{trace.steps.length - 1}}" value="${{stepIdx}}" data-step-range="1" />
+            <button type="button" class="btn" data-step-nav="next">Next</button>
             <span class="mono" style="font-size:12px;">Step ${{stepIdx + 1}} / ${{trace.steps.length}}</span>
           </div>
           <div class="mono" style="font-size:13px;margin-bottom:8px;">
@@ -398,8 +423,13 @@ def build_interactive_html(req: ExportRequest) -> str:
           <div class="card-label" style="margin-top:12px;">Stdout</div>
           <pre class="code-box mono">${{esc(trace.stdout || '(empty)')}}</pre>
         `;
+        const prevBtn = traceBody.querySelector('[data-step-nav="prev"]');
+        const nextBtn = traceBody.querySelector('[data-step-nav="next"]');
+        const rangeEl = traceBody.querySelector('[data-step-range]');
+        if (prevBtn) prevBtn.addEventListener('click', () => renderStep(stepIdx - 1));
+        if (nextBtn) nextBtn.addEventListener('click', () => renderStep(stepIdx + 1));
+        if (rangeEl) rangeEl.addEventListener('input', (e) => renderStep(Number(e.target.value)));
       }}
-      window.__setStep = renderStep;
       renderStep(0);
 
       const bRows = (trace.bottlenecks || []).map(b => `
@@ -427,6 +457,8 @@ def api_export(request: ExportRequest) -> Response:
     if request.format == "json":
         filename = _safe_filename(request.title, "json")
         bundle = {
+            "product": "Vector",
+            "attribution": "Team AURA",
             "title": request.title,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "graph": request.graph.model_dump(),

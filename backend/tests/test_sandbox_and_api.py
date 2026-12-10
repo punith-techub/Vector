@@ -29,6 +29,7 @@ from contracts.schemas import (  # noqa: E402
     CodeFile,
     ExecutionTraceResponse,
     HealthResponse,
+    ImpactEntry,
     Preset,
 )
 
@@ -812,5 +813,66 @@ def test_python_tracer_bounds_huge_stdout() -> None:
     assert trace.status == "ok"
     assert "[output truncated at 32768 chars]" in trace.stdout
     assert len(trace.stdout) <= 33000
+
+
+def test_export_hardens_unsafe_svg_and_inline_impact_ids_and_preserves_branding() -> None:
+    preset = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+    crafted_graph = SAMPLE_BINARY_SEARCH_GRAPH.model_copy(deep=True)
+    evil_id = "n');alert('xss');//"
+    crafted_node = crafted_graph.nodes[0].model_copy(update={"id": evil_id, "label": "<b>evil</b>"})
+    crafted_graph.nodes.append(crafted_node)
+    crafted_graph.impact_map[crafted_graph.root_node_id] = ImpactEntry(
+        upstream=[evil_id],
+        downstream=['<img src=x onerror="alert(9)">'],
+    )
+
+    malicious_svg = (
+        '<svg onload="alert(1)"><script>alert(2)</script>'
+        '<foreignObject><iframe src="javascript:alert(3)"></iframe></foreignObject></svg>'
+    )
+    html_resp = client.post(
+        "/api/export",
+        json={
+            "format": "html",
+            "title": "Binary Search Security Audit",
+            "svg_markup": malicious_svg,
+            "graph": crafted_graph.model_dump(),
+            "trace": SAMPLE_BINARY_SEARCH_TRACE.model_dump(),
+            "files": [f.model_dump() for f in preset.files],
+        },
+    )
+    assert html_resp.status_code == 200
+    body = html_resp.text
+
+    # Caller-supplied unsafe SVG is never embedded; server-generated SVG graph renders instead.
+    assert 'id="vector-graph-svg"' in body
+    assert 'onload="alert(1)"' not in body
+    assert "alert(2)" not in body
+    assert "<foreignObject" not in body
+    assert "javascript:alert(3)" not in body
+
+    # Inline event handlers are never constructed around impact IDs or trace controls.
+    assert "onclick=" not in body
+    assert "oninput=" not in body
+    assert "renderImpactList" in body
+
+    # Final product branding is Vector while preserving Team AURA attribution.
+    assert "Vector — Binary Search Security Audit" in body
+    assert "Team AURA" in body
+
+    json_resp = client.post(
+        "/api/export",
+        json={
+            "format": "json",
+            "title": "Binary Search Security Audit",
+            "graph": crafted_graph.model_dump(),
+            "files": [f.model_dump() for f in preset.files],
+        },
+    )
+    assert json_resp.status_code == 200
+    bundle = json.loads(json_resp.text)
+    assert bundle["product"] == "Vector"
+    assert bundle["attribution"] == "Team AURA"
+
 
 

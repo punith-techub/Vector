@@ -116,6 +116,7 @@ export default function App() {
     }
   }
 
+  const editorRunDisabledReason = runReason ?? (!backendReady ? connectionLabel : running ? 'Execution is in progress.' : analyzing ? 'Wait for source analysis to finish.' : null)
   const sourcePanel = SourcePanel ? <SourcePanel files={files} originalFiles={originalFiles} activeFile={activeFile}
     selectedNode={activeStep || analyzing || analysisPending ? null : selectedNode} activeStep={activeStep}
     graph={analyzing || analysisPending ? null : graph} trace={trace} baselineTrace={baselineTrace}
@@ -124,10 +125,12 @@ export default function App() {
       const state = useWorkspaceStore.getState()
       if (!state.analyzing && !state.analysisPending && !state.followExecution) state.selectNode(id)
     }}
+    canRunSandbox={canRun} runDisabledReason={editorRunDisabledReason}
     onRunSandbox={runCurrent} /> : <UnavailablePanel title="Source" />
   const assistantPanel = AssistantPanel ? <AssistantPanel graph={analyzing || analysisPending ? null : graph}
     trace={traceStale ? null : trace} selectedNodeId={selectedNode?.id ?? null} onJumpToNode={jumpToSource}
-    onApplySuggestedCode={(path, code) => void applySuggestion(path, code)} /> : <UnavailablePanel title="Assistant" />
+    onApplySuggestedCode={(path, code) => void applySuggestion(path, code)}
+    workspaceRevision={workspace.playbackEpoch} /> : <UnavailablePanel title="Assistant" />
   const bottleneckPanel = BottlenecksPanel ? <BottlenecksPanel bottlenecks={trace?.bottlenecks ?? []}
     baselineTrace={baselineTrace} currentTrace={trace} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Bottlenecks" />
   const inspector = { source: sourcePanel, assistant: assistantPanel, bottlenecks: bottleneckPanel }

@@ -18,6 +18,8 @@ export interface CodeDiffModalProps {
   baselineTrace?: ExecutionTraceResponse | null
   currentTrace?: ExecutionTraceResponse | null
   running?: boolean
+  canRunSandbox?: boolean
+  runDisabledReason?: string | null
   onRunSandbox: () => void
   onRevertFile: (path: string, content: string) => void
   onJumpToNode?: (nodeId: string) => void
@@ -84,7 +86,7 @@ export function RuntimeDeltaCard({ baseline, current }: { baseline: TraceStats |
 /** Before/After review of the user's inline edits: Monaco DiffEditor + runtime/memory delta + AI explanation. */
 export function CodeDiffModal({
   open, onClose, files, originals, initialPath, graph, baselineTrace, currentTrace, running,
-  onRunSandbox, onRevertFile, onJumpToNode,
+  canRunSandbox = true, runDisabledReason, onRunSandbox, onRevertFile, onJumpToNode,
 }: CodeDiffModalProps) {
   const changed = useMemo(
     () => files.filter((file) => originals[file.path] !== undefined && originals[file.path] !== file.content),
@@ -95,6 +97,8 @@ export function CodeDiffModal({
   const [explaining, setExplaining] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const explainAbort = useRef<AbortController | null>(null)
+  const explainRevision = useRef(0)
 
   useEffect(() => {
     if (!open) return
@@ -112,29 +116,51 @@ export function CodeDiffModal({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  useEffect(() => { setExplanation(null) }, [files, currentTrace])
+  useEffect(() => {
+    explainRevision.current += 1
+    explainAbort.current?.abort()
+    explainAbort.current = null
+    setExplaining(false)
+    setError(null)
+    setExplanation(null)
+  }, [open, files, currentTrace])
 
   if (!open) return null
 
   const file = changed.find((f) => samePath(f.path, path)) ?? null
   const baseline = traceStats(baselineTrace)
   const current = traceStats(currentTrace)
+  const runAllowed = canRunSandbox && !running
 
   async function explain() {
+    explainAbort.current?.abort()
+    const controller = new AbortController()
+    explainAbort.current = controller
+    const revision = ++explainRevision.current
     setExplaining(true)
     setError(null)
     try {
-      setExplanation(await aiApi.explainDiff({
+      const result = await aiApi.explainDiff({
         original_files: changed.map((f) => ({ ...f, content: originals[f.path] ?? '' })),
         modified_files: changed,
         graph: graph ?? null,
         baseline_trace: baselineTrace ?? null,
         current_trace: currentTrace ?? null,
-      }))
+      }, controller.signal)
+      if (!controller.signal.aborted && explainRevision.current === revision) {
+        setExplanation(result)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'The AI explanation failed.')
+      if (!controller.signal.aborted && explainRevision.current === revision) {
+        setError(err instanceof Error ? err.message : 'The AI explanation failed.')
+      }
     } finally {
-      setExplaining(false)
+      if (explainAbort.current === controller) {
+        explainAbort.current = null
+      }
+      if (!controller.signal.aborted && explainRevision.current === revision) {
+        setExplaining(false)
+      }
     }
   }
 
@@ -184,7 +210,9 @@ export function CodeDiffModal({
         <section className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">Runtime &amp; memory delta</h3>
-            <button type="button" className="button ml-auto" disabled={running} onClick={onRunSandbox}>
+            <button type="button" className="button ml-auto" disabled={!runAllowed}
+              title={!canRunSandbox ? (runDisabledReason || 'Execution is disabled by the workspace safety gate.') : 'Run the current code in the sandbox'}
+              onClick={() => { if (runAllowed) onRunSandbox() }}>
               <FlaskConical size={13} /> {running ? 'Running…' : 'Test Edit in Sandbox'}
             </button>
             <button type="button" className="button" disabled={explaining || changed.length === 0} onClick={() => void explain()}>
