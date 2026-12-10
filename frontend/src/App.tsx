@@ -10,6 +10,7 @@ import { PresetSelector } from './components/controls/PresetSelector'
 import { PlaybackBar } from './components/controls/PlaybackBar'
 import { exportGraph, exportHtml, exportJson } from './utils/exportGraph'
 import { ExportMenu, type ExportFormat } from './components/controls/ExportMenu'
+import { SourceImport } from './components/controls/SourceImport'
 import { createWorkspaceCommands, executionRestriction } from './utils/workspaceCommands'
 import {
   AssistantPanel,
@@ -57,12 +58,14 @@ export default function App() {
   const workspace = useWorkspaceStore()
   const { connect, preset, graph, trace, connection, running, analyzing, analysisPending,
     files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, navigateToStep,
-    editFile, setActiveFile, loadPreset, originalFiles,
+    editFile, setActiveFile, loadPreset, loadSource, originalFiles,
     cancelExecution, cancelAnalysis, analysisError, executionError, traceStale } = workspace
   const [tab, setTab] = useState<Tab>('source')
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   const exportLock = useRef(false)
+  const assistantScope = useRef(0)
+  const [assistantResetting, setAssistantResetting] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [transport, setTransport] = useState<'rest' | 'stream'>('rest')
@@ -96,10 +99,19 @@ export default function App() {
     catch (error) { setRunError(error instanceof Error ? error.message : 'Execution could not start.') }
   }
 
-  function switchPreset(id: string) {
+  function resetWorkspacePanels() {
     setRunError(null)
     setExportError(null)
-    clearAssistantConversation()
+    const scope = ++assistantScope.current
+    const pending = clearAssistantConversation()
+    setAssistantResetting(!!pending)
+    void pending?.then(() => {
+      if (scope === assistantScope.current) setAssistantResetting(false)
+    })
+  }
+
+  function switchPreset(id: string) {
+    resetWorkspacePanels()
     return loadPreset(id)
   }
 
@@ -117,7 +129,8 @@ export default function App() {
   }
 
   const editorRunDisabledReason = runReason ?? (!backendReady ? connectionLabel : running ? 'Execution is in progress.' : analyzing ? 'Wait for source analysis to finish.' : null)
-  const sourcePanel = SourcePanel ? <SourcePanel files={files} originalFiles={originalFiles} activeFile={activeFile}
+  const sourcePanel = SourcePanel ? <>{preset && runReason && <p className="editor-run-status" role="status">{runReason}</p>}
+    <SourcePanel files={files} originalFiles={originalFiles} activeFile={activeFile}
     selectedNode={activeStep || analyzing || analysisPending ? null : selectedNode} activeStep={activeStep}
     graph={analyzing || analysisPending ? null : graph} trace={trace} baselineTrace={baselineTrace}
     editDebounceMs={150} onChangeFile={setActiveFile} onEditCode={editFile}
@@ -126,14 +139,16 @@ export default function App() {
       if (!state.analyzing && !state.analysisPending && !state.followExecution) state.selectNode(id)
     }}
     canRunSandbox={canRun} runDisabledReason={editorRunDisabledReason}
-    onRunSandbox={runCurrent} /> : <UnavailablePanel title="Source" />
+    onRunSandbox={runCurrent} /></> : <UnavailablePanel title="Source" />
   const assistantPanel = AssistantPanel ? <AssistantPanel graph={analyzing || analysisPending ? null : graph}
     trace={traceStale ? null : trace} selectedNodeId={selectedNode?.id ?? null} onJumpToNode={jumpToSource}
     onApplySuggestedCode={(path, code) => void applySuggestion(path, code)}
     workspaceRevision={workspace.playbackEpoch} /> : <UnavailablePanel title="Assistant" />
   const bottleneckPanel = BottlenecksPanel ? <BottlenecksPanel bottlenecks={trace?.bottlenecks ?? []}
     baselineTrace={baselineTrace} currentTrace={trace} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Bottlenecks" />
-  const inspector = { source: sourcePanel, assistant: assistantPanel, bottlenecks: bottleneckPanel }
+  const waitingForAssistant = <p className="editor-run-status" role="status">Waiting for the previous workspace’s assistant request to finish.</p>
+  const inspector = { source: sourcePanel, assistant: assistantResetting ? waitingForAssistant : assistantPanel,
+    bottlenecks: assistantResetting ? waitingForAssistant : bottleneckPanel }
 
   function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length,
@@ -170,11 +185,15 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark"><Network size={19} aria-hidden="true" /></span>
-          <span><strong>Vector</strong><small>Code, Memory &amp; CPU Workbench</small></span>
+          <span><strong>Vector</strong><small>Interactive Code Intelligence</small><small>Built by Team AURA</small></span>
         </div>
         <PresetSelector flushEditor={commands.flush} onLoad={switchPreset} />
         <div className="top-actions">
           <span className={'connection ' + connection} role="status"><i />{connectionLabel}</span>
+          <SourceImport available={!!workspace.health?.routes.analyze} flush={commands.flush} load={(file) => {
+            resetWorkspacePanels()
+            return loadSource(file)
+          }} />
           {backendReady && !runReason && <select className="speed" aria-label="Execution transport"
             value={transport} disabled={running} onChange={(event) =>
               setTransport(event.target.value === 'stream' ? 'stream' : 'rest')}>
@@ -207,7 +226,7 @@ export default function App() {
           <InputTweakerPanel transport={transport} />
           <PlaybackBar openSource={openSource} />
           <details className="hardware" onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>
-            <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>RAM &amp; CPU</small><ChevronDown size={16} /></summary>
+            <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>Tracked RAM &amp; simulated CPU</small><ChevronDown size={16} /></summary>
             {hardwareOpen && <div className="hardware-body">
               <PanelBoundary title="Hardware">
                 {HardwarePanel ? <HardwarePanel trace={trace} currentStepIndex={currentStepIndex}

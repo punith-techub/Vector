@@ -2,6 +2,8 @@ import type { Config } from 'tailwindcss'
 
 export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
+  // The AI renderer documents citation syntax, which Tailwind parses as an arbitrary property.
+  blocklist: ['[file:line]'],
   theme: {
     extend: {
       colors: {

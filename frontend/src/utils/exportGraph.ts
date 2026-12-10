@@ -1,5 +1,6 @@
 import { api } from '../api/client'
 import type { CodeGraphResponse, ExecutionTraceResponse, ExportRequest } from '../api/contracts'
+import { captureViewport, serializeViewport } from './viewportSvg'
 
 function save(href: string, name: string) {
   const link = document.createElement('a')
@@ -9,28 +10,44 @@ function save(href: string, name: string) {
   try { link.click() } finally { link.remove() }
 }
 
-function intersects(node: Element, viewport: DOMRect) {
-  const bounds = node.getBoundingClientRect()
-  return bounds.width > 0 && bounds.height > 0 && bounds.left < viewport.right &&
-    bounds.right > viewport.left && bounds.top < viewport.bottom && bounds.bottom > viewport.top
+function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  try { save(url, name) } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
+}
+
+export function viewportFilename(format: 'svg' | 'png') {
+  return 'vector-viewport.' + format
 }
 
 export async function exportGraph(viewport: HTMLElement, format: 'svg' | 'png') {
-  const bounds = viewport.getBoundingClientRect()
-  if (![...viewport.querySelectorAll('.react-flow__node')].some((node) => intersects(node, bounds))) {
+  const scene = captureViewport(viewport)
+  if (!scene.cards.length || !scene.width || !scene.height) {
     throw new Error('No graph nodes are in the viewport. Fit the visible graph and try again.')
   }
-  const { toSvg, toPng } = await import('html-to-image')
-  const options = {
-    backgroundColor: '#0B0E14',
-    skipFonts: true,
-    filter: (node: HTMLElement) => !node.matches?.(
-      '.react-flow__panel, .react-flow__attribution, .react-flow__selection, .react-flow__node-toolbar',
-    ),
+  const svg = new Blob([serializeViewport(scene)], { type: 'image/svg+xml' })
+  const name = viewportFilename(format)
+  if (format === 'svg') {
+    saveBlob(svg, name)
+    return
   }
-  const url = format === 'svg' ? await toSvg(viewport, options) : await toPng(viewport, options)
-  if (!url.startsWith('data:image/')) throw new Error('The current viewport could not be rendered.')
-  save(url, 'vector-viewport.' + format)
+  const url = URL.createObjectURL(svg)
+  try {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    const scale = Math.min(2, Math.max(1, window.devicePixelRatio), 4096 / Math.max(scene.width, scene.height))
+    canvas.width = Math.ceil(scene.width * scale)
+    canvas.height = Math.ceil(scene.height * scale)
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('PNG rendering is unavailable in this browser.')
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!png) throw new Error('The current viewport could not be rendered as PNG.')
+    saveBlob(png, name)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 type Snapshot = Pick<ExportRequest, 'title' | 'files'> & {
@@ -72,8 +89,7 @@ export async function exportHtml(snapshot: Snapshot) {
   }
   const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">'
   const output = html.replace(/<head>/i, '<head>' + policy)
-  const url = URL.createObjectURL(new Blob([output], { type: 'text/html' }))
-  try { save(url, filename) } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
+  saveBlob(new Blob([output], { type: 'text/html' }), filename)
 }
 
 export async function exportJson(snapshot: Snapshot) {

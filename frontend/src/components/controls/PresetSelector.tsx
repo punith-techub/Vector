@@ -51,6 +51,8 @@ export function PresetSelector({ flushEditor, onLoad }: {
       <select aria-label="Preset" value={preset?.id ?? ''} disabled={loading || busy || !presets.length || !!target}
         onChange={(event) => void switchTo(event.target.value)}>
         <option value="" disabled>{loading ? 'Loading presets…' : presets.length ? 'Select a preset' : 'No presets available'}</option>
+        {preset && !presets.some((item) => item.id === preset.id) &&
+          <option value={preset.id} disabled>{preset.title} · Analysis only</option>}
         {Array.from(grouped, ([category, group]) => <optgroup key={category} label={category}>
           {group.map((item) => <option value={item.id} key={item.id}>
             {item.title} · {item.language.toUpperCase()}{item.input_schema.executable ? '' : ' · Analysis only'}

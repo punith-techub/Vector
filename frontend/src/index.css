@@ -40,7 +40,8 @@ small { color: var(--muted); font-size: 12px; }
 .topbar { min-height: 64px; padding: 10px 24px; background: var(--panel); border-bottom: 1px solid var(--line); gap: 30px; }
 .brand { display: flex; align-items: center; gap: 11px; flex: none; line-height: 1.15; }
 .brand strong { display: block; font-size: 16px; letter-spacing: -0.02em; }
-.brand small { display: block; margin-top: 5px; font-size: 11px; }
+.brand small { display: block; margin-top: 3px; font-size: 11px; }
+.brand small:last-child { color: var(--muted); font-size: 10px; }
 .brand-mark { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid #215064; color: var(--execution); background: #112933; border-radius: 7px; }
 .preset-picker, .canvas-search, .abstraction { display: flex; align-items: center; min-width: 0; gap: 8px; padding: 0 10px; color: var(--muted); border: 1px solid var(--line); background: var(--canvas); border-radius: 5px; }
 .preset-picker { width: clamp(170px, 24vw, 355px); }
@@ -158,7 +159,12 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
 .lab-analysis h3 { margin: 0 0 6px; font-size: 14px; }
 .lab-analysis ul { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; padding: 0; margin: 6px 0; }
 .lab-analysis-badge { font-size: 12px; color: var(--muted); }
-.hardware-body { max-height: 240px; overflow: auto; }
+.hardware-body { max-height: min(38vh, 350px); overflow: auto; }
+.source-import-form { width: min(360px, calc(100vw - 28px)); padding: 12px; }
+.source-import-form label { display: grid; gap: 4px; margin-bottom: 8px; font-size: 12px; }
+.source-import-form textarea, .source-import-form select { background: var(--canvas); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px; }
+.source-import-form textarea { width: 100%; resize: vertical; font-family: var(--mono); }
+.editor-run-status { margin: 0; padding: 7px 10px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); }
 .statusbar { justify-content: space-between; min-height: 28px; padding: 4px 16px; background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font: 11px var(--mono); }
 .statusbar span { display: flex; align-items: center; gap: 6px; }
 .export-menu, .stdout { position: relative; }

@@ -18,7 +18,7 @@ const apiProxy: ProxyOptions = {
 export default defineConfig({
   plugins: [react()],
   build: {
-    rollupOptions: { output: { manualChunks: { 'graph-layout': ['dagre'] } } },
+    rollupOptions: { output: { manualChunks: { 'graph-layout': ['dagre'], 'graph-renderer': ['@xyflow/react'] } } },
   },
   server: {
     host: '127.0.0.1',
