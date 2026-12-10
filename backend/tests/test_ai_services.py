@@ -201,6 +201,37 @@ def test_chat_fallback_on_live_order_app(order_app_live) -> None:
     _assert_citations_grounded(resp.json()["citations"], graph)
 
 
+def _analyze_preset(preset_id: str) -> CodeGraphResponse:
+    preset = {p["id"]: p for p in client.get("/api/presets").json()}[preset_id]
+    resp = client.post("/api/analyze", json={"files": preset["files"], "entry_file": preset["entry_file"]})
+    return CodeGraphResponse.model_validate(resp.json())
+
+
+def test_ps02_api_to_database_flow_question(order_app_live) -> None:
+    _, graph, _ = order_app_live
+    resp = client.post("/api/ai/chat", json={"question": "How does data flow from the API to the database?", "graph": graph.model_dump()})
+    answer = resp.json()["answer"]
+    assert answer.index("handle_create_order") < answer.index("save_order")
+    assert "database" in answer
+    _assert_citations_grounded(resp.json()["citations"], graph)
+
+
+@pytest.mark.parametrize("question", [
+    "What are the dependencies of the COBOL program?",
+    "What does the cobol program rely on?",
+])
+def test_ps02_cobol_program_dependencies_question(question) -> None:
+    graph = _analyze_preset("enterprise-multilang")
+    resp = client.post("/api/ai/chat", json={"question": question, "graph": graph.model_dump()})
+    body = resp.json()
+    assert body["answer"].startswith("Impact of editing"), body["answer"][:120]
+    assert "payroll.cob" in body["answer"]
+    assert "Downstream" in body["answer"] and "AUDITLOG" in body["answer"]
+    cited = {c["file_path"] for c in body["citations"]}
+    assert cited == {"payroll.cob"}
+    _assert_citations_grounded(body["citations"], graph)
+
+
 def test_workflow_starts_at_entry_even_when_another_node_is_selected() -> None:
     resp = client.post(
         "/api/ai/chat",
