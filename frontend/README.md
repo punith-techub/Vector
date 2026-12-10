@@ -1,4 +1,4 @@
-# AURA CodeViz workbench
+# Vector Workbench
 
 From this directory, run `npm ci` and `npm run dev`. Open http://127.0.0.1:5173.
 The FastAPI service, when available, runs independently at http://127.0.0.1:8000.

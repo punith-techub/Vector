@@ -31,7 +31,7 @@ class PanelBoundary extends Component<{ title: string; children: ReactNode }, { 
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('AURA panel failed to render', this.props.title, error, info.componentStack)
+    console.error('Vector panel failed to render', this.props.title, error, info.componentStack)
   }
 
   render() {
@@ -130,7 +130,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark"><Network size={19} aria-hidden="true" /></span>
-          <span><strong>AURA CodeViz</strong><small>Vector workbench</small></span>
+          <span><strong>Vector</strong><small>Code, Memory &amp; CPU Workbench</small></span>
         </div>
         <label className="preset-picker">
           <Box size={16} aria-hidden="true" />

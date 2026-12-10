@@ -1,5 +1,5 @@
 /**
- * Frozen shared TypeScript data contracts for AURA CodeViz.
+ * Frozen shared TypeScript data contracts for Vector.
  * Mirrors contracts/schemas.py 1-to-1 verbatim.
  */
 

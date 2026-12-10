@@ -19,7 +19,7 @@ from app.sandbox.python_tracer import (
     validate_python_files,
 )
 
-DEFAULT_SANDBOX_IMAGE = os.getenv("SANDBOX_IMAGE", "aura-sandbox:phase1")
+DEFAULT_SANDBOX_IMAGE = os.getenv("SANDBOX_IMAGE", "vector-sandbox:phase1")
 
 
 def is_docker_available(image: Optional[str] = None, timeout_sec: float = 1.5) -> bool:
@@ -91,8 +91,8 @@ def execute_python_docker(
         }
     )
 
-    with tempfile.TemporaryDirectory(prefix="aura_docker_") as tmpdir:
-        harness_path = Path(tmpdir) / "_aura_harness.py"
+    with tempfile.TemporaryDirectory(prefix="vector_docker_") as tmpdir:
+        harness_path = Path(tmpdir) / "_vector_harness.py"
         harness_path.write_text(HARNESS_SCRIPT, encoding="utf-8")
 
         cmd = [
@@ -110,7 +110,7 @@ def execute_python_docker(
             "-v",
             f"{tmpdir}:/workspace:ro",
             target_image,
-            "/workspace/_aura_harness.py",
+            "/workspace/_vector_harness.py",
         ]
 
         try:

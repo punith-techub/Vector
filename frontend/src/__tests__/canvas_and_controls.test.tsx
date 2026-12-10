@@ -42,13 +42,13 @@ afterEach(async () => {
   Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
 })
 
-describe('AURA CodeViz foundation', () => {
+describe('Vector workbench', () => {
   it('renders the workbench offline and disables graph and execution controls', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 503 }))
     vi.stubGlobal('fetch', fetch)
     await render()
 
-    expect(container.querySelector('header')?.textContent).toContain('AURA CodeViz')
+    expect(container.querySelector('header')?.textContent).toContain('Vector')
     expect(container.querySelector('h1')?.textContent).toBe('Skill Tree')
     expect(container.querySelector('[role="status"]')?.textContent).toContain('Backend offline')
     expect(container.querySelector('[aria-label="Skill tree canvas"]')?.textContent).toContain('No graph loaded')

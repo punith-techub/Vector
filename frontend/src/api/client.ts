@@ -209,7 +209,7 @@ export const api = {
     }
 
     return {
-      project_id: typeof result.project_id === 'string' ? result.project_id : 'aura-project',
+      project_id: typeof result.project_id === 'string' ? result.project_id : 'vector-project',
       language: typeof result.language === 'string' ? result.language : 'auto',
       root_node_id: result.root_node_id,
       nodes: result.nodes.map((node) => ({

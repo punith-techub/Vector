@@ -1078,7 +1078,7 @@ def build_fallback_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
     if not request.files:
         empty_id = "empty"
         return CodeGraphResponse(
-            project_id="aura-empty",
+            project_id="vector-empty",
             language=request.language,
             root_node_id=empty_id,
             nodes=[],
@@ -1136,7 +1136,7 @@ def build_fallback_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
         impact_map[n.id] = ImpactEntry(upstream=upstream, downstream=downstream)
 
     return CodeGraphResponse(
-        project_id=f"aura-{PurePosixPath(entry_path).stem}",
+        project_id=f"vector-{PurePosixPath(entry_path).stem}",
         language=primary_lang,
         root_node_id=root_module_id,
         nodes=acc.nodes,

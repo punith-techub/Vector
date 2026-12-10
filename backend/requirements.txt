@@ -1,4 +1,4 @@
-# Backend dependencies for AURA CodeViz Phase-1 (Punith, Eshan, Shashank)
+# Backend dependencies for Vector Phase-1 (Punith, Eshan, Shashank)
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
 pydantic>=2.9.0

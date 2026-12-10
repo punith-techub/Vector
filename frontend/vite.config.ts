@@ -10,7 +10,7 @@ const apiProxy: ProxyOptions = {
     proxy.on('error', (_error, _request, response) => {
       if (!('writeHead' in response) || response.headersSent || response.destroyed) return
       response.writeHead(503, { 'Content-Type': 'application/json' })
-      response.end(JSON.stringify({ detail: 'AURA backend unavailable' }))
+      response.end(JSON.stringify({ detail: 'Vector backend unavailable' }))
     })
   },
 }

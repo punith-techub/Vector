@@ -1,4 +1,4 @@
-# Isolated Python 3.11 Sandbox Image for AURA CodeViz Phase-1
+# Isolated Python 3.11 Sandbox Image for Vector Phase-1
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

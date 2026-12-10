@@ -1,4 +1,4 @@
-"""End-to-end Phase-1 verification smoke runner for AURA CodeViz."""
+"""End-to-end Phase-1 verification smoke runner for Vector."""
 
 from __future__ import annotations
 
@@ -236,7 +236,7 @@ def run_smoke_checks(base_url: str | None = None) -> int:
     else:
         skip("POST /api/ai/chat (Shashank)", "Shashank's ai router not merged yet")
 
-    print("\n=== AURA CodeViz Phase-1 E2E Verification ===")
+    print("\n=== Vector Phase-1 E2E Verification ===")
     failed = 0
     for name, status, detail in results:
         print(f"[{status:4}] {name:28} | {detail}")
@@ -247,7 +247,7 @@ def run_smoke_checks(base_url: str | None = None) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Verify AURA CodeViz Phase-1 backend & contracts")
+    parser = argparse.ArgumentParser(description="Verify Vector Phase-1 backend & contracts")
     parser.add_argument("--url", default=None, help="Optional running backend base URL (e.g. http://127.0.0.1:8000)")
     args = parser.parse_args()
     raise SystemExit(run_smoke_checks(args.url))

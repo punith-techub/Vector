@@ -1,4 +1,4 @@
-"""FastAPI gateway for AURA CodeViz Phase-1 (auto-wires all 4 team routers)."""
+"""FastAPI gateway for Vector Phase-1 (auto-wires all 4 team routers)."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from app.routes import execute, export
 from app.sandbox.docker_executor import is_docker_available
 from app.sandbox.fallback_analyzer import build_fallback_code_graph
 
-logger = logging.getLogger("aura.gateway")
+logger = logging.getLogger("vector.gateway")
 
 _default_origins = "http://localhost:5173,http://127.0.0.1:5173"
 _allowed_origins = [
@@ -46,7 +46,7 @@ _allowed_origins = [
 ]
 
 app = FastAPI(
-    title="AURA CodeViz API",
+    title="Vector API",
     version="0.1.0",
     description="Next-Gen Interactive Code, Memory & CPU Visualization Platform (Phase-1)",
 )
@@ -129,7 +129,7 @@ def api_health() -> HealthResponse:
         modes.insert(0, "docker")
     return HealthResponse(
         status="ok",
-        service="aura-codeviz-backend",
+        service="vector-backend",
         version="0.1.0",
         sandbox_modes=modes,
         docker_available=docker_ok,

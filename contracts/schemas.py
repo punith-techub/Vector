@@ -1,4 +1,4 @@
-"""Frozen shared Pydantic v2 data contracts and node-ID conventions for AURA CodeViz."""
+"""Frozen shared Pydantic v2 data contracts and node-ID conventions for Vector."""
 
 from __future__ import annotations
 
@@ -276,7 +276,7 @@ class Preset(BaseModel):
 
 class ExportRequest(BaseModel):
     format: Literal["html", "json"] = "html"
-    title: str = "AURA CodeViz Report"
+    title: str = "Vector Report"
     graph: CodeGraphResponse
     trace: Optional[ExecutionTraceResponse] = None
     files: list[CodeFile] = Field(default_factory=list)
@@ -285,7 +285,7 @@ class ExportRequest(BaseModel):
 
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"] = "ok"
-    service: str = "aura-codeviz-backend"
+    service: str = "vector-backend"
     version: str = "0.1.0"
     sandbox_modes: list[str] = Field(default_factory=list)
     docker_available: bool = False

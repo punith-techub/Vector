@@ -16,7 +16,7 @@ export async function exportGraph(viewport: HTMLElement, format: 'svg' | 'png') 
   const { toSvg, toPng } = await import('html-to-image')
   const options = { backgroundColor: '#0B0E14', skipFonts: true }
   const url = format === 'svg' ? await toSvg(viewport, options) : await toPng(viewport, options)
-  triggerDownload(url, 'aura-codeviz.' + format)
+  triggerDownload(url, 'vector.' + format)
 }
 
 export async function exportReport(
@@ -28,11 +28,11 @@ export async function exportReport(
 ) {
   const blob = await api.exportReport({
     format,
-    title: title || graph.project_id || 'AURA CodeViz Report',
+    title: title || graph.project_id || 'Vector Report',
     graph,
     trace: trace ?? undefined,
     files,
   })
   const objectUrl = URL.createObjectURL(blob)
-  triggerDownload(objectUrl, 'aura-codeviz.' + format, true)
+  triggerDownload(objectUrl, 'vector.' + format, true)
 }

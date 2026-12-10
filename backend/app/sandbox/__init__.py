@@ -1,4 +1,4 @@
-"""AURA CodeViz Phase-1 Sandbox, Memory/CPU Tracer & Bottleneck Profiler package."""
+"""Vector Phase-1 Sandbox, Memory/CPU Tracer & Bottleneck Profiler package."""
 
 from app.sandbox.runner import execute_code, stream_execute_code
 

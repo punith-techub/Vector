@@ -138,7 +138,7 @@ export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
           <h2>{heading}</h2>
           <p>{analyzing ? 'Waiting for the analyzer to return a graph.' :
             graph ? 'Try a different node label or source path.' :
-            offline ? 'Start the AURA backend, then reconnect to load a preset.' :
+            offline ? 'Start the Vector backend, then reconnect to load a preset.' :
             preset ? 'Retry analysis to load the selected preset.' : 'Choose a preset to explore its structure and execution.'}</p>
           {offline && <button className="button" onClick={onRetry}>Retry connection</button>}
           {!offline && !graph && preset && !analyzing &&

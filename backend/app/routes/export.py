@@ -38,7 +38,7 @@ _KIND_BADGES = {
 
 
 def _safe_filename(title: str, ext: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", title.strip().lower()).strip("-") or "aura-codeviz-report"
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", title.strip().lower()).strip("-") or "vector-report"
     return f"{slug[:60]}.{ext}"
 
 
@@ -119,7 +119,7 @@ def _render_fallback_svg(graph: CodeGraphResponse) -> str:
         safe_label = html.escape(n.label[:26])
         safe_sub = html.escape(f"{n.kind} · {n.file_path}:{n.start_line}")
         node_cards.append(
-            f'<g class="aura-svg-node" data-node-id="{safe_id}" style="cursor:pointer">'
+            f'<g class="vector-svg-node" data-node-id="{safe_id}" style="cursor:pointer">'
             f'<rect x="{x}" y="{y}" width="{card_w}" height="{card_h}" rx="10" '
             f'fill="#131822" stroke="{accent}" stroke-width="1.6" />'
             f'<circle cx="{x + 16}" cy="{y + 22}" r="5" fill="{accent}" />'
@@ -129,7 +129,7 @@ def _render_fallback_svg(graph: CodeGraphResponse) -> str:
         )
 
     return (
-        f'<svg id="aura-graph-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
+        f'<svg id="vector-graph-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="100%" height="{min(height, 560)}" style="background:#0B0E14;border-radius:12px;">'
         f"<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\">"
         f"<path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#94A3B8\" /></marker></defs>"
@@ -165,7 +165,7 @@ def build_interactive_html(req: ExportRequest) -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{title_escaped} — AURA CodeViz Export</title>
+  <title>{title_escaped} — Vector Export</title>
   <style>
     :root {{
       --bg: #0B0E14;
@@ -250,7 +250,7 @@ def build_interactive_html(req: ExportRequest) -> str:
 <body>
   <header>
     <div>
-      <div class="brand">AURA CodeViz — {title_escaped}</div>
+      <div class="brand">Vector — {title_escaped}</div>
       <div class="meta">Language: <span class="mono">{html.escape(req.graph.language)}</span> · Nodes: {len(req.graph.nodes)} · Edges: {len(req.graph.edges)} · Generated: {generated_at}</div>
     </div>
     <div class="meta">Interactive Offline Architecture &amp; Sandbox Report</div>

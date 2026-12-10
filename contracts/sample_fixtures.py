@@ -1109,7 +1109,7 @@ SAMPLE_ORDER_APP_TRACE = ExecutionTraceResponse(
             file_path="api.py",
             line=6,
             event="call",
-            operation_label="handle_create_order('tok_alice_pro', 'SKU-402', 3, 'AURA20')",
+            operation_label="handle_create_order('tok_alice_pro', 'SKU-402', 3, 'VECTOR20')",
             ram=RamState(
                 stack_frames=[
                     StackFrame(

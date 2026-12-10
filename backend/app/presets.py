@@ -166,7 +166,7 @@ def handle_create_order(user_token, item_id, qty, coupon=""):
 token = __INPUTS__.get("user_token", "tok_alice_pro")
 item_id = __INPUTS__.get("item_id", "SKU-402")
 qty = __INPUTS__.get("qty", 3)
-coupon = __INPUTS__.get("coupon", "AURA20")
+coupon = __INPUTS__.get("coupon", "VECTOR20")
 res = handle_create_order(token, item_id, qty, coupon)
 print(f"Order {res['receipt']['order_id']} saved total={res['quote']['total']}")
 """
@@ -194,7 +194,7 @@ def compute_order_total(item_id, qty, coupon, tier):
     unit_price = _CATALOG.get(item_id, 100.0)
     subtotal = unit_price * max(1, int(qty))
     tier_discount = 0.10 if tier == "pro" else 0.0
-    coupon_discount = 0.20 if coupon == "AURA20" else 0.0
+    coupon_discount = 0.20 if coupon == "VECTOR20" else 0.0
     discounted = subtotal * (1.0 - min(0.45, tier_discount + coupon_discount))
     tax = round(discounted * 0.18, 2)
     total = round(discounted + tax, 2)
@@ -225,7 +225,7 @@ def save_order(order_record):
     return {"order_id": order_id, **order_record}
 """
 
-_JAVA_ORDER_CODE = """package com.aura.enterprise;
+_JAVA_ORDER_CODE = """package com.vector.enterprise;
 
 public class OrderService {
     private final double taxRate = 0.18;
@@ -443,7 +443,7 @@ PRESETS: list[Preset] = [
             "user_token": "tok_alice_pro",
             "item_id": "SKU-402",
             "qty": 3,
-            "coupon": "AURA20",
+            "coupon": "VECTOR20",
         },
         input_schema=PresetInputSchema(
             kind="order_app",

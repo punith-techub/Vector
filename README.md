@@ -1,10 +1,10 @@
-# Vector — AURA CodeViz (Integrated `main` · Phase-1)
+# Vector (Integrated `main` · Phase-1)
 
-**CODERED'26 · UNISYS PS-02 · Team AURA**
+**CODERED'26 · UNISYS PS-02**
 
-**AURA CodeViz** is an interactive Code, Memory & CPU Visualization Platform built around a **deterministic Exact Engine** (Python AST / Tree-sitter + NetworkX + isolated `tracemalloc`/`sys.settrace` sandbox + C Virtual Heap/CPU VM) paired with a **game-like Progressive Skill-Tree Workbench** (React 18 + `@xyflow/react` + Dagre + Zustand).
+**Vector** is an interactive Code, Memory & CPU Visualization Platform built around a **deterministic Exact Engine** (Python AST / Tree-sitter + NetworkX + isolated `tracemalloc`/`sys.settrace` sandbox + C Virtual Heap/CPU VM) paired with a **game-like Progressive Skill-Tree Workbench** (React 18 + `@xyflow/react` + Dagre + Zustand).
 
-Unlike static flowchart generators (Mermaid / GitDiagram), passive videos, or tangled AI node webs, AURA CodeViz lets learners and engineers pick or inspect codebases, adjust live inputs, step forward/backward through real execution traces, watch glowing execution pulses travel along control/call edges, inspect stack frames, 0x1000+ heap allocations/fragmentation/leaks, CPU pipeline stages/flags (`ZF`, `LT`, `GT`), and export self-contained interactive HTML/SVG/PNG/JSON reports.
+Unlike static flowchart generators (Mermaid / GitDiagram), passive videos, or tangled AI node webs, Vector lets learners and engineers pick or inspect codebases, adjust live inputs, step forward/backward through real execution traces, watch glowing execution pulses travel along control/call edges, inspect stack frames, `0x1000+` heap allocations/fragmentation/leaks, CPU pipeline stages/flags (`ZF`, `LT`, `GT`), and export self-contained interactive HTML/SVG/PNG/JSON reports.
 
 ---
 
@@ -34,7 +34,7 @@ Both branches passed their isolated unit tests independently, **but integrating 
   - Updated `api.execute` to use `mode: 'auto'` (Docker when available, transparent `local_isolated` / `c_vm` fallback otherwise) and pass `graph_nodes` for strict node-ID locking.
   - Added `api.exportReport` calling `POST /api/export`.
 - **Live Interactive HTML & JSON Export (`frontend/src/utils/exportGraph.ts`, `frontend/src/App.tsx`)**:
-  - Enabled **Interactive HTML** (`aura-codeviz.html`) and **Download JSON** (`aura-codeviz.json`) alongside client-side **Download SVG** and **Download PNG**, closing the export dropdown automatically after selection.
+  - Enabled **Interactive HTML** (`vector.html`) and **Download JSON** (`vector.json`) alongside client-side **Download SVG** (`vector.svg`) and **Download PNG** (`vector.png`), closing the export dropdown automatically after selection.
 - **Auto-Expanding Playback & Live Telemetry (`frontend/src/store/useWorkspaceStore.ts`, `SkillTreeCanvas.tsx`, `PlaybackBar.tsx`)**:
   - `selectStep()` now auto-expands collapsed ancestor nodes so active executing nodes and `FlowingEdge` traveling light beads remain visible as execution enters loops and branches.
   - Added live step telemetry pills (`L<line> · <CPU stage> · <RAM bytes> · <frag%>`) and Before/After delta badges (`Δ steps · Δ RAM`) in `PlaybackBar.tsx`, plus active-step node glow in `SkillTreeCanvas.tsx`.
@@ -47,7 +47,7 @@ Both branches passed their isolated unit tests independently, **but integrating 
 
 ## 2. What It Does (Capabilities & Built-In Presets)
 
-AURA CodeViz automatically parses source code into a navigable Skill Tree, computes upstream/downstream dependency impacts, safely runs Python and C code step-by-step in an isolated sandbox, and lets users scrub execution and export artifacts:
+Vector automatically parses source code into a navigable Skill Tree, computes upstream/downstream dependency impacts, safely runs Python and C code step-by-step in an isolated sandbox, and lets users scrub execution and export artifacts:
 
 | Preset ID | Language | Entry / Files | Interactive Inputs & Visualization Focus |
 | :--- | :--- | :--- | :--- |
@@ -185,7 +185,7 @@ Open **`http://127.0.0.1:5173`** in your browser. Wait for **`Backend connected`
 
 ### Step 3: Optional Docker Sandbox Build
 ```powershell
-docker build -t aura-sandbox:phase1 -f docker/Dockerfile.sandbox .
+docker build -t vector-sandbox:phase1 -f docker/Dockerfile.sandbox .
 ```
 
 ### Linux / macOS Equivalent
@@ -232,15 +232,16 @@ npm run build
 ## 8. Git Branch Topology on `main`
 
 ```text
-*   (HEAD -> main) docs & integration: resolve merged issues, wire /api/analyze fallback & interactive HTML export
-*   Merge branch 'Jeevan' into main: AURA CodeViz frontend workbench, Skill Tree canvas & playback controls
+*   (HEAD -> main) unify branding to Vector across full repository
+*   a375b8e feat(integration): resolve merged Punith + Jeevan issues and add full README
+*   d83d905 Merge branch 'Jeevan' into main
 |\
-| * 316889f (origin/Jeevan, Jeevan) feat(frontend): establish AURA CodeViz workbench foundation
-* | Merge branch 'Punith' into main: contracts, FastAPI gateway, sandbox engines, export API & verification
+| * 316889f (origin/Jeevan, Jeevan) Jeevan frontend workbench foundation
+* | 58d477b Merge branch 'Punith' into main
 |\ \
 | |/
 |/|
-| * 8055f87 (origin/Punith, Punith) feat(phase1): add frozen contracts, safe sandbox, C heap VM, export API, and verification
+| * 8055f87 (origin/Punith, Punith) Punith contracts, FastAPI gateway, sandbox, export & verification
 |/
 * 5f224ef (origin/main, origin/HEAD) Initial commit
 ```

@@ -310,7 +310,7 @@ HARNESS_SCRIPT = textwrap.dedent(
         max_steps = int(req.get("max_steps", 400))
         node_spans = req.get("node_spans", [])
 
-        workdir = tempfile.mkdtemp(prefix="aura_py_")
+        workdir = tempfile.mkdtemp(prefix="vector_py_")
         abs_to_rel = {}
         ast_by_file = {}
         source_lines_by_file = {}
@@ -677,8 +677,8 @@ def execute_python_isolated(
         }
     )
 
-    with tempfile.TemporaryDirectory(prefix="aura_sandbox_") as tmpdir:
-        harness_path = Path(tmpdir) / "_aura_harness.py"
+    with tempfile.TemporaryDirectory(prefix="vector_sandbox_") as tmpdir:
+        harness_path = Path(tmpdir) / "_vector_harness.py"
         harness_path.write_text(HARNESS_SCRIPT, encoding="utf-8")
 
         try:
