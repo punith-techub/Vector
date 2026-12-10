@@ -162,10 +162,10 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
         data: { node, children: children.length, canExpand: children.some((child) => {
           const entry = index.nodes.get(child)
           return entry ? atLevel(entry, level) : false
-        }), direction, active: false, matched, impacted: !!impacted, bottleneck },
+        }), direction, active: false, matched, impacted: !!impacted, bottleneck, onOpenSource },
       }]
     })
-  }, [index, visibleIds, layout, sizes, impact, flagByNode, matchSet, selected, direction, level])
+  }, [index, visibleIds, layout, sizes, impact, flagByNode, matchSet, selected, direction, level, onOpenSource])
   const nodes = useMemo(() => current && visible.has(current) ? staticNodes.map((node) => node.id === current
     ? { ...node, className: node.className + ' execution-node', data: { ...node.data, active: true } } : node)
     : staticNodes, [current, staticNodes, visible])

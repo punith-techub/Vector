@@ -19,6 +19,7 @@ export type SkillFlowNode = Node<{
   matched: boolean
   impacted: boolean
   bottleneck?: string
+  onOpenSource?: (id: string) => void
 }, 'skill'>
 
 export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<SkillFlowNode>) {
@@ -43,7 +44,11 @@ export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<S
   return <div className={['skill-node', 'kind-' + node.kind, trail && 'visited-card',
     previous && !data.active && 'previous-card', stepStatus === 'Exception' && 'exception-card'].filter(Boolean).join(' ')}>
     <Handle type="target" position={direction === 'TB' ? Position.Top : Position.Left} />
-    <button className="node-label nodrag" aria-pressed={selected} onClick={(event) => { event.stopPropagation(); selectNode(node.id) }}
+    <button className="node-label nodrag" aria-pressed={selected} onClick={(event) => {
+      event.stopPropagation()
+      const openSource = data.onOpenSource ?? selectNode
+      openSource(node.id)
+    }}
       title={[node.label, node.file_path + ':' + node.start_line, node.summary].filter(Boolean).join('\n')}>
       <span className="node-kind"><Icon size={13} aria-hidden="true" /> {node.kind}</span>
       <strong>{node.label}</strong>

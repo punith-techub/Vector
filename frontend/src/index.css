@@ -164,6 +164,7 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
 .export-menu, .stdout { position: relative; }
 .export-options, .stdout pre { position: absolute; right: 0; z-index: 5; min-width: 155px; padding: 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }
 .export-options { top: calc(100% + 5px); }
+.export-options p { margin: 4px 9px 1px; color: var(--muted); font-size: 11px; }
 .export-options button { display: block; width: 100%; padding: 6px 9px; text-align: left; }
 .stdout summary { color: var(--muted); font-size: 12px; }
 .stdout pre { bottom: calc(100% + 7px); width: min(320px, 72vw); max-height: 200px; overflow: auto; }
@@ -199,7 +200,7 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
 .legend-containment { display: inline-block; width: 18px; margin-inline-end: 4px; border-top: 1px dashed var(--muted); vertical-align: middle; }
 .canvas-viewport .react-flow__minimap { border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }
 .skill-node { position: relative; display: flex; align-items: start; gap: 5px; width: 234px; min-height: 103px;
-  padding: 9px; border: 1px solid #3b4a62; border-inline-start: 3px solid var(--kind-color, #8392ab);
+  padding: 9px 9px 25px; border: 1px solid #3b4a62; border-inline-start: 3px solid var(--kind-color, #8392ab);
   background: var(--panel); border-radius: 6px; color: var(--text); }
 .skill-node.kind-module { --kind-color: #22d3ee; width: 255px; }
 .skill-node.kind-class { --kind-color: #818cf8; }
@@ -218,7 +219,7 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
 .dimmed-node .skill-node { opacity: 0.46; }
 .node-label { display: grid; gap: 5px; text-align: left; min-width: 0; flex: 1; padding: 2px; }
 .node-kind { display: flex; gap: 4px; align-items: center; color: var(--kind-color); font: 11px var(--mono); }
-.node-label strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.node-label strong { overflow-wrap: anywhere; }
 .node-source { display: flex; gap: 6px; color: var(--muted); min-width: 0; font: 11px var(--mono); }
 .node-source span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-source span:last-child { flex: none; }
