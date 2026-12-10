@@ -3,7 +3,7 @@ import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/r
 import dagre from 'dagre'
 import { Network } from 'lucide-react'
 import '@xyflow/react/dist/style.css'
-import { useWorkspaceStore } from '../../store/useWorkspaceStore'
+import { selectActiveExecutionNodeId, selectPreviousExecutionNodeId, useWorkspaceStore } from '../../store/useWorkspaceStore'
 import { FlowingEdge } from './FlowingEdge'
 import { SkillNode, type SkillFlowNode } from './SkillNode'
 
@@ -21,12 +21,16 @@ export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
   const preset = useWorkspaceStore((state) => state.preset)
   const connection = useWorkspaceStore((state) => state.connection)
   const analyzing = useWorkspaceStore((state) => state.analyzing)
+  const analysisPending = useWorkspaceStore((state) => state.analysisPending)
   const expanded = useWorkspaceStore((state) => state.expandedNodeIds)
   const selected = useWorkspaceStore((state) => state.selectedNodeId)
   const selectNode = useWorkspaceStore((state) => state.selectNode)
   const impact = useWorkspaceStore((state) => state.impactFilter)
   const trace = useWorkspaceStore((state) => state.trace)
-  const stepIndex = useWorkspaceStore((state) => state.currentStepIndex)
+  const current = useWorkspaceStore(selectActiveExecutionNodeId)
+  const previous = useWorkspaceStore(selectPreviousExecutionNodeId)
+  const follow = useWorkspaceStore((state) => state.followExecution)
+  const revealedNode = follow ? current : null
 
   const layout = useMemo(() => {
     if (!graph) return { nodes: [], edges: [] }
@@ -44,15 +48,24 @@ export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
     if (!term) {
       // Add descendants only when every ancestor on the visible path is expanded.
       const queue = [...included]
+      const visibleParents = new Set(expanded)
       const byParent = new Map<string, string[]>()
+      const parentIds = new Map<string, string>()
       for (const node of graph.nodes) {
         if (!node.parent_id) continue
+        parentIds.set(node.id, node.parent_id)
         const siblings = byParent.get(node.parent_id) ?? []
         siblings.push(node.id)
         byParent.set(node.parent_id, siblings)
       }
+      const visited = new Set<string>()
+      for (let parent = revealedNode ? parentIds.get(revealedNode) : undefined;
+        parent && !visited.has(parent); parent = parentIds.get(parent)) {
+        visited.add(parent)
+        visibleParents.add(parent)
+      }
       for (const id of queue) {
-        if (!expanded.has(id)) continue
+        if (!visibleParents.has(id)) continue
         for (const child of byParent.get(id) ?? []) {
           if (included.has(child)) continue
           included.add(child)
@@ -79,7 +92,7 @@ export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
       }
     })
     return { nodes, edges: graphEdges }
-  }, [expanded, graph, query])
+  }, [expanded, graph, query, revealedNode])
 
   const nodes = useMemo<Node[]>(() => {
     const neighbors = selected ? graph?.impact_map[selected] : undefined
@@ -91,13 +104,11 @@ export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
     return layout.nodes.map((node) => ({
       ...node, selected: node.id === selected,
       style: { opacity: impact !== 'off' && selected && node.id !== selected && !affected.has(node.id) ? 0.35 : 1 },
-      className: flagged.has(node.id) ? 'bottleneck-node' : undefined,
+      className: [flagged.has(node.id) && 'bottleneck-node', node.id === current && 'execution-node'].filter(Boolean).join(' '),
     }))
-  }, [graph, impact, layout.nodes, selected, trace])
+  }, [current, graph, impact, layout.nodes, selected, trace])
 
   const edges = useMemo<Edge[]>(() => {
-    const previous = trace?.steps[stepIndex - 1]?.node_id
-    const current = trace?.steps[stepIndex]?.node_id
     const matching = previous === current ? [] : graph?.edges.filter(
       (edge) => edge.source === previous && edge.target === current,
     )
@@ -107,10 +118,11 @@ export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
       style: { stroke: edge.id === activeEdge ? '#22D3EE' : (edgeColors[edge.kind] ?? '#627188'),
         strokeWidth: edge.id === activeEdge ? 3 : 1.5 },
     }))
-  }, [graph, layout.edges, stepIndex, trace])
+  }, [current, graph, layout.edges, previous])
 
   const offline = connection === 'offline'
-  const heading = analyzing ? 'Analyzing source' : graph ? 'No matching nodes' :
+  const pending = analysisPending || analyzing
+  const heading = pending ? 'Analyzing source' : graph ? 'No matching nodes' :
     preset ? 'Graph unavailable' : 'No graph loaded'
   return (
     <div className="canvas-viewport" ref={viewport} aria-label="Skill tree canvas" role="region">
@@ -128,12 +140,12 @@ export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
         <div className="canvas-empty">
           <div className="empty-symbol"><Network size={29} aria-hidden="true" /></div>
           <h2>{heading}</h2>
-          <p>{analyzing ? 'Waiting for the analyzer to return a graph.' :
+          <p>{pending ? 'Waiting for the analyzer to return a graph.' :
             graph ? 'Try a different node label or source path.' :
             offline ? 'Start the AURA backend, then reconnect to load a preset.' :
             preset ? 'Retry analysis to load the selected preset.' : 'Choose a preset to explore its structure and execution.'}</p>
           {offline && <button className="button" onClick={onRetry}>Retry connection</button>}
-          {!offline && !graph && preset && !analyzing &&
+          {!offline && !graph && preset && !pending &&
             <button className="button" onClick={() => void useWorkspaceStore.getState().analyze()}>Retry analysis</button>}
         </div>
       )}

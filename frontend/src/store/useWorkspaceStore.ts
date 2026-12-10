@@ -1,152 +1,382 @@
 import { create } from 'zustand'
-import { api, type AbstractionLevel, type CodeFile, type CodeGraph, type Preset, type Trace } from '../api/client'
+import { api, ApiError, type AbstractionLevel, type CodeFile, type CodeGraph, type ExecuteRequest,
+  type HealthResponse, type Preset, type Trace, type TraceStep } from '../api/client'
+import { streamExecution } from '../api/streamExecution'
 
-type Connection = 'checking' | 'connected' | 'offline'
-type Workspace = {
+type Connection = 'checking' | 'connected' | 'degraded' | 'offline'
+type Impact = 'off' | 'upstream' | 'downstream' | 'both'
+type Inputs = Record<string, unknown>
+type Transport = 'rest' | 'stream'
+type State = {
   connection: Connection
+  health: HealthResponse | null
   presets: Preset[]
   preset: Preset | null
   files: CodeFile[]
+  originalFiles: CodeFile[]
   activeFile: string | null
   graph: CodeGraph | null
   trace: Trace | null
   baselineTrace: Trace | null
+  streamedSteps: TraceStep[]
   currentStepIndex: number
+  inspectionStepIndex: number | null
   isPlaying: boolean
+  followExecution: boolean
   playbackSpeed: number
   expandedNodeIds: Set<string>
   abstractionLevel: AbstractionLevel
   selectedNodeId: string | null
-  impactFilter: 'off' | 'upstream' | 'downstream' | 'both'
-  inputs: Record<string, unknown>
+  impactFilter: Impact
+  inputs: Inputs
+  workspaceRevision: number
+  sourceRevision: number
   edited: boolean
+  traceStale: boolean
   analyzing: boolean
+  analysisPending: boolean
   running: boolean
-  error: string | null
-  connect: () => Promise<void>
-  loadPreset: (id: string) => Promise<void>
-  analyze: (level?: AbstractionLevel) => Promise<void>
-  run: () => Promise<void>
-  editFile: (path: string, content: string) => void
-  selectNode: (id: string) => void
-  selectStep: (index: number) => void
+  connectionError: string | null
+  analysisError: string | null
+  executionError: string | null
 }
 
-const initialState = {
-  connection: 'checking' as Connection,
-  presets: [],
-  preset: null,
-  files: [],
-  activeFile: null,
-  graph: null,
-  trace: null,
-  baselineTrace: null,
-  currentStepIndex: 0,
-  isPlaying: false,
-  playbackSpeed: 1,
-  expandedNodeIds: new Set<string>(),
-  abstractionLevel: 2 as AbstractionLevel,
-  selectedNodeId: null,
-  impactFilter: 'off' as const,
-  inputs: {},
-  edited: false,
-  analyzing: false,
-  running: false,
-  error: null,
+type Workspace = State & {
+  connect: () => Promise<void>
+  loadPreset: (id: string) => Promise<void>
+  setInput: (key: string, value: unknown) => void
+  replaceInputs: (inputs: Inputs) => void
+  resetInputs: () => void
+  editFile: (path: string, content: string) => void
+  setActiveFile: (path: string) => void
+  analyze: (level?: AbstractionLevel) => Promise<void>
+  cancelAnalysis: () => void
+  run: (transport?: Transport) => Promise<void>
+  cancelExecution: () => void
+  receiveTraceStep: (session: AbortSignal, step: TraceStep) => void
+  completeExecution: (session: AbortSignal, trace: Trace) => void
+  selectNode: (id: string) => void
+  selectStep: (index: number) => void
+  navigateToStep: (index: number) => void
+  setFollowExecution: (follow: boolean) => void
+  setPlaybackSpeed: (speed: number) => void
+  setPlaying: (playing: boolean) => void
+  setAbstractionLevel: (level: AbstractionLevel) => Promise<void>
+  toggleNode: (id: string) => void
+  setImpactFilter: (filter: Impact) => void
+  reset: () => void
+}
+
+const emptyExecution = {
+  trace: null, baselineTrace: null, streamedSteps: [] as TraceStep[], currentStepIndex: 0,
+  inspectionStepIndex: null, isPlaying: false, executionError: null,
+}
+
+const initialState = (): State => ({
+  ...emptyExecution,
+  connection: 'checking', health: null, presets: [], preset: null, files: [], originalFiles: [],
+  activeFile: null, graph: null, followExecution: false, playbackSpeed: 1,
+  expandedNodeIds: new Set(), abstractionLevel: 2, selectedNodeId: null, impactFilter: 'off',
+  inputs: {}, workspaceRevision: 0, sourceRevision: 0, edited: false, traceStale: false,
+  analyzing: false, analysisPending: false, running: false, connectionError: null, analysisError: null,
+})
+
+export const EDIT_ANALYSIS_DELAY_MS = 350
+export const selectSteps = (state: State) => state.trace?.steps ?? state.streamedSteps
+export const selectActiveStep = (state: State) => selectSteps(state)[state.currentStepIndex] ?? null
+export const selectActiveExecutionNodeId = (state: State) => selectActiveStep(state)?.node_id || null
+export const selectPreviousExecutionNodeId = (state: State) => selectSteps(state)[state.currentStepIndex - 1]?.node_id || null
+export const selectEditorStep = (state: State) => state.followExecution ? selectActiveStep(state) :
+  state.inspectionStepIndex === null ? null : selectSteps(state)[state.inspectionStepIndex] ?? null
+
+export function runUnavailable(state: State): string | null {
+  const { preset, health } = state
+  if (!preset) return 'Select an executable preset first.'
+  if (!preset.input_schema.executable || (preset.language !== 'python' && preset.language !== 'c')) {
+    return 'This preset supports analysis only.'
+  }
+  // The published runner can fall back to a host subprocess even for mode=docker.
+  if (state.edited) return 'Edited source requires a sandbox that guarantees Docker isolation.'
+  if (!health?.routes.execute) return 'The execution service is unavailable.'
+  if (preset.language === 'python' && (!health.docker_available || !health.sandbox_modes.includes('docker'))) {
+    return 'Python execution requires Docker.'
+  }
+  if (preset.language === 'c' && !health.sandbox_modes.includes('c_vm')) return 'The C simulator is unavailable.'
+  return null
+}
+
+export function buildExecutionRequest({ preset, files, inputs, graph }: Pick<State, 'preset' | 'files' | 'inputs' | 'graph'>): ExecuteRequest | null {
+  if (!preset?.input_schema.executable || (preset.language !== 'python' && preset.language !== 'c')) return null
+  return {
+    language: preset.language, files, entry_file: preset.entry_file, inputs, max_steps: 400, mode: 'docker',
+    ...(graph ? { graph_nodes: graph.nodes } : {}),
+  }
+}
+
+function inputKey(inputs: Inputs): string {
+  return JSON.stringify(inputs, (_key, value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value)
+}
+
+type Execution = {
+  controller: AbortController
+  identity: string
+  sourceRevision: number
+  files: CodeFile[]
+}
+type SuccessfulRun = Omit<Execution, 'controller'> & { trace: Trace }
+const message = (error: unknown, fallback: string) => error instanceof ApiError ? error.message : fallback
+
+export function compatibleCodeBaseline(previous: SuccessfulRun | undefined, next: SuccessfulRun): Trace | null {
+  if (!previous || previous.trace.status !== 'ok' || next.trace.status !== 'ok' ||
+    previous.identity !== next.identity || previous.trace.sandbox_mode !== next.trace.sandbox_mode ||
+    previous.sourceRevision === next.sourceRevision) return null
+  const sameContent = previous.files.length === next.files.length && previous.files.every((file, index) => {
+    const current = next.files[index]
+    return current?.path === file.path && current.content === file.content && current.language === file.language
+  })
+  return sameContent ? null : previous.trace
 }
 
 export const useWorkspaceStore = create<Workspace>((set, get) => {
-  let connectionRequest = 0
-  let analysisRequest = 0
-  let executionRequest = 0
+  let connection: AbortController | undefined
+  let analysis: AbortController | undefined
+  let execution: Execution | undefined
+  let debounce: ReturnType<typeof setTimeout> | undefined
+  let lastSuccess: SuccessfulRun | undefined
+  let priorSource: SuccessfulRun | undefined
+
+  function stopAnalysis() {
+    clearTimeout(debounce)
+    debounce = undefined
+    analysis?.abort()
+    analysis = undefined
+  }
+
+  function stopExecution() {
+    execution?.controller.abort()
+    execution = undefined
+  }
+
+  function invalidateTrace(state: State) {
+    stopExecution()
+    return {
+      ...emptyExecution, running: false,
+      traceStale: state.traceStale || !!state.trace || state.streamedSteps.length > 0,
+    }
+  }
+
+  function fileForStep(state: State, index: number) {
+    const path = selectSteps(state)[index]?.file_path
+    return state.files.some((file) => file.path === path) ? path ?? state.activeFile : state.activeFile
+  }
 
   return {
-    ...initialState,
+    ...initialState(),
     async connect() {
-      const request = ++connectionRequest
-      set({ connection: 'checking', error: null })
+      connection?.abort()
+      const controller = new AbortController()
+      connection = controller
+      const { signal } = controller
+      set({ connection: 'checking', health: null, connectionError: null })
+      let health: HealthResponse
       try {
-        await api.ping()
-      } catch {
-        if (request === connectionRequest) set({ connection: 'offline', presets: [] })
+        health = await api.ping({ signal })
+      } catch (error) {
+        if (connection === controller) set({ connection: 'offline', presets: [],
+          connectionError: message(error, 'The backend is unavailable.') })
         return
       }
+      if (connection !== controller) return
       try {
-        const presets = await api.presets()
-        if (request === connectionRequest) set({ presets, connection: 'connected' })
+        const presets = await api.presets({ signal })
+        if (connection === controller) set({ health, presets, connection: health.status === 'ok' ? 'connected' : 'degraded' })
       } catch {
-        if (request === connectionRequest) {
-          set({ connection: 'connected', presets: [], error: 'The backend responded, but presets could not be loaded.' })
-        }
+        if (connection === controller) set({ health, presets: [], connection: health.status === 'ok' ? 'connected' : 'degraded',
+          connectionError: 'The backend responded, but presets could not be loaded.' })
       }
     },
     async loadPreset(id) {
-      const preset = get().presets.find((item) => item.id === id)
+      const state = get()
+      const preset = state.presets.find((item) => item.id === id)
       if (!preset) return
-      executionRequest += 1
+      stopAnalysis()
+      stopExecution()
+      lastSuccess = undefined
+      priorSource = undefined
+      const originalFiles = structuredClone(preset.files)
       set({
-        preset, files: preset.files, activeFile: preset.entry_file, inputs: preset.default_inputs,
-        graph: null, trace: null, baselineTrace: null, currentStepIndex: 0, isPlaying: false,
-        selectedNodeId: null, edited: false, running: false,
+        ...emptyExecution, preset, originalFiles, files: structuredClone(originalFiles),
+        activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), graph: null,
+        selectedNodeId: null, expandedNodeIds: new Set(), edited: false, traceStale: false,
+        analyzing: false, analysisPending: false, running: false, analysisError: null,
+        workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1,
       })
       await get().analyze()
+    },
+    setInput(key, value) { get().replaceInputs({ ...get().inputs, [key]: value }) },
+    replaceInputs(inputs) {
+      const state = get()
+      if (inputKey(state.inputs) === inputKey(inputs)) return
+      set({ ...invalidateTrace(state), inputs: structuredClone(inputs), workspaceRevision: state.workspaceRevision + 1 })
+    },
+    resetInputs() { get().replaceInputs(get().preset?.default_inputs ?? {}) },
+    editFile(path, content) {
+      const state = get()
+      if (!state.files.some((file) => file.path === path && file.content !== content)) return
+      stopAnalysis()
+      const files = state.files.map((file) => file.path === path ? { ...file, content } : file)
+      const edited = files.some((file, index) => file.content !== state.originalFiles[index]?.content)
+      set({
+        ...invalidateTrace(state), files, edited, graph: null, analyzing: false,
+        analysisPending: true, analysisError: null, sourceRevision: state.sourceRevision + 1,
+        workspaceRevision: state.workspaceRevision + 1,
+      })
+      debounce = setTimeout(() => { void get().analyze() }, EDIT_ANALYSIS_DELAY_MS)
+    },
+    setActiveFile(path) {
+      const state = get()
+      if (state.activeFile !== path && state.files.some((file) => file.path === path)) {
+        set({ activeFile: path, followExecution: false, inspectionStepIndex: null })
+      }
     },
     async analyze(level = get().abstractionLevel) {
       const { files, preset } = get()
       if (!preset) return
-      const request = ++analysisRequest
-      set({ analyzing: true, error: null })
+      stopAnalysis()
+      const controller = new AbortController()
+      analysis = controller
+      set({ analyzing: true, analysisPending: false, analysisError: null })
       try {
-        const graph = await api.analyze(files, preset.entry_file, level)
-        if (request !== analysisRequest) return
-        const selectedNodeId = get().selectedNodeId
+        const graph = await api.analyze({
+          files, entry_file: preset.entry_file, language: 'auto', abstraction_level: level,
+        }, { signal: controller.signal })
+        if (analysis !== controller) return
+        const { selectedNodeId, expandedNodeIds } = get()
+        const ids = new Set(graph.nodes.map((node) => node.id))
         set({
           graph, abstractionLevel: level, analyzing: false,
-          selectedNodeId: graph.nodes.some((node) => node.id === selectedNodeId) ? selectedNodeId : null,
-          expandedNodeIds: new Set([graph.root_node_id]),
+          selectedNodeId: selectedNodeId && ids.has(selectedNodeId) ? selectedNodeId : null,
+          expandedNodeIds: new Set([graph.root_node_id, ...[...expandedNodeIds].filter((id) => ids.has(id))]),
         })
-      } catch {
-        if (request === analysisRequest) set({ analyzing: false, error: 'Analysis could not be loaded.' })
+      } catch (error) {
+        if (analysis === controller) set({ analyzing: false, analysisError: message(error, 'Analysis could not be loaded.') })
+      } finally {
+        if (analysis === controller) analysis = undefined
       }
     },
-    async run() {
-      const { preset, inputs, edited, connection, running } = get()
-      if (!preset || edited || running || connection !== 'connected' ||
-        (preset.language !== 'python' && preset.language !== 'c')) return
-      const request = ++executionRequest
-      set({ running: true, isPlaying: false, error: null })
+    cancelAnalysis() {
+      stopAnalysis()
+      set({ analyzing: false, analysisPending: false })
+    },
+    setAbstractionLevel(level) { return get().analyze(level) },
+    async run(transport = 'rest') {
+      const state = get()
+      if (state.running || state.analyzing || state.analysisPending || runUnavailable(state)) return
+      const body = buildExecutionRequest(state)
+      if (!body) return
+      const task: Execution = {
+        controller: new AbortController(),
+        sourceRevision: state.sourceRevision,
+        files: body.files,
+        identity: JSON.stringify([state.preset?.id, body.language, body.entry_file, inputKey(body.inputs),
+          body.max_steps, body.mode, state.health?.version, body.graph_nodes ? state.abstractionLevel : null]),
+      }
+      execution = task
+      const { signal } = task.controller
+      set({ ...emptyExecution, running: true, traceStale: false })
       try {
-        const trace = await api.execute(preset, inputs)
-        if (request === executionRequest) {
-          set({ trace, baselineTrace: get().trace, currentStepIndex: 0, running: false })
+        const trace = transport === 'stream'
+          ? await streamExecution(body, { signal, onStep: (step) => get().receiveTraceStep(signal, step) })
+          : await api.execute(body, { signal })
+        get().completeExecution(signal, trace)
+      } catch (error) {
+        if (execution === task) {
+          execution = undefined
+          set({ ...emptyExecution, running: false, executionError: message(error, 'Sandbox execution failed.') })
         }
-      } catch {
-        if (request === executionRequest) set({ running: false, error: 'Sandbox execution failed.' })
       }
     },
-    editFile(path, content) {
-      const { files, trace } = get()
-      if (!files.some((file) => file.path === path && file.content !== content)) return
-      executionRequest += 1
+    cancelExecution() {
+      if (!execution) return
+      stopExecution()
+      set({ ...emptyExecution, running: false })
+    },
+    receiveTraceStep(session, step) {
+      if (execution?.controller.signal !== session || session.aborted) return
+      const state = get()
+      if (step.step_index !== state.streamedSteps.length) return
       set({
-        files: files.map((file) => file.path === path ? { ...file, content } : file),
-        edited: true, baselineTrace: trace ?? get().baselineTrace, trace: null,
-        currentStepIndex: 0, isPlaying: false, running: false,
+        streamedSteps: [...state.streamedSteps, step],
+        ...(state.followExecution && step.step_index === state.currentStepIndex &&
+          state.files.some((file) => file.path === step.file_path) ? { activeFile: step.file_path } : {}),
       })
-      void get().analyze()
+    },
+    completeExecution(session, trace) {
+      if (execution?.controller.signal !== session || session.aborted) return
+      const { identity, sourceRevision, files } = execution
+      execution = undefined
+      let baselineTrace = null
+      if (trace.status === 'ok') {
+        const current = { identity, sourceRevision, files, trace }
+        if (compatibleCodeBaseline(lastSuccess, current)) priorSource = lastSuccess
+        baselineTrace = compatibleCodeBaseline(priorSource, current)
+        lastSuccess = current
+      }
+      const state = get()
+      const first = trace.steps[0]
+      set({
+        trace, baselineTrace, streamedSteps: [], currentStepIndex: Math.min(state.currentStepIndex, Math.max(0, trace.steps.length - 1)),
+        running: false, traceStale: false,
+        ...(state.followExecution && state.streamedSteps.length === 0 && first &&
+          state.files.some((file) => file.path === first.file_path) ? { activeFile: first.file_path } : {}),
+      })
     },
     selectNode(id) {
-      const node = get().graph?.nodes.find((candidate) => candidate.id === id)
+      const state = get()
+      const node = state.graph?.nodes.find((candidate) => candidate.id === id)
       if (node) set({
-        selectedNodeId: id,
-        activeFile: get().files.some((file) => file.path === node.file_path) ? node.file_path : get().activeFile,
+        selectedNodeId: id, followExecution: false, inspectionStepIndex: null,
+        activeFile: state.files.some((file) => file.path === node.file_path) ? node.file_path : state.activeFile,
       })
     },
     selectStep(index) {
-      const step = get().trace?.steps[index]
-      if (!step) return
-      set({ currentStepIndex: index })
-      get().selectNode(step.node_id)
+      const state = get()
+      if (!Number.isInteger(index) || !selectSteps(state)[index]) return
+      set({ currentStepIndex: index, ...(state.followExecution ? { activeFile: fileForStep(state, index) } : {}) })
+    },
+    navigateToStep(index) {
+      const state = get()
+      if (!Number.isInteger(index) || !selectSteps(state)[index]) return
+      set({ currentStepIndex: index, inspectionStepIndex: index, activeFile: fileForStep(state, index), isPlaying: false })
+    },
+    setFollowExecution(follow) {
+      const state = get()
+      set({ followExecution: follow, inspectionStepIndex: null,
+        ...(follow ? { activeFile: fileForStep(state, state.currentStepIndex) } : {}) })
+    },
+    setPlaybackSpeed(speed) { if ([0.25, 0.5, 1, 2, 4].includes(speed)) set({ playbackSpeed: speed }) },
+    setPlaying(playing) { set({ isPlaying: playing && selectSteps(get()).length > 1 }) },
+    toggleNode(id) {
+      set((state) => {
+        const expandedNodeIds = new Set(state.expandedNodeIds)
+        if (expandedNodeIds.has(id)) expandedNodeIds.delete(id)
+        else expandedNodeIds.add(id)
+        return { expandedNodeIds }
+      })
+    },
+    setImpactFilter(impactFilter) { set({ impactFilter }) },
+    reset() {
+      const state = get()
+      connection?.abort()
+      connection = undefined
+      stopAnalysis()
+      stopExecution()
+      lastSuccess = undefined
+      priorSource = undefined
+      set({ ...initialState(), workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1 })
     },
   }
 })

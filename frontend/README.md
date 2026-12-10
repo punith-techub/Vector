@@ -1,32 +1,59 @@
 # AURA CodeViz workbench
 
-From this directory, run `npm ci` and `npm run dev`. Open http://127.0.0.1:5173.
-The FastAPI service, when available, runs independently at http://127.0.0.1:8000.
-The workbench checks the connection on startup and can retry from the canvas.
-
-`npm run typecheck`, `npm test -- --run`, and `npm run build` verify the frontend.
+Use Node 24 LTS, or a version in the range declared in `package.json`.
+From this directory, run `npm.cmd ci` and `npm.cmd run dev`. Open http://127.0.0.1:5173.
+An independently started FastAPI service listens on http://127.0.0.1:8000.
 Vite forwards HTTP and WebSocket API paths in development and preview. Production
-hosting needs equivalent same-origin API routing.
+hosting needs equivalent same-origin routing. Run `npm.cmd run typecheck`,
+`npm.cmd test -- --run`, and `npm.cmd run build` to verify standalone changes.
 
-## Contract integration
+## Contract boundary
 
-`src/api/client.ts` is the provisional API boundary. Replace its CodeFile,
-AbstractionLevel, Preset, graph, and trace declarations with the matching canonical
-types once Punith's `contracts/types.ts` is available. The current graph and trace
-types describe only the fields consumed locally. The parser preserves remaining
-response fields for integrated panels.
+`src/api/contracts.ts` holds the frontend compatibility types for the published
+`contracts/types.ts` and the nullable JSON representations in `contracts/schemas.py`.
+They were checked against Punith's `8055f87` and main's `3e1583a`. Those canonical
+files are absent on Jeevan. Replace the compatibility types with canonical
+imports when the team integrates the branches and reconcile nullable Pydantic
+fields with the TypeScript mirror. The API client validates responses and retains
+the complete graph, RAM, CPU and performance payloads.
 
-The client accepts a preset list directly or under `presets`. Confirm the official
-response shape, input schema, and export payload with the backend owners. SVG and PNG
-export the visible canvas. Interactive HTML is disabled pending the export contract.
-Playback consumes complete HTTP traces. Live WebSocket playback needs the stream protocol.
+A graph must resolve its node, edge, group and impact references. The backend's
+empty-graph sentinel is allowed. A trace may refer to source lines outside the
+displayed abstraction or carry an empty node ID. Such steps are preserved for
+playback and source navigation without inventing graph transitions.
 
-The inspector and hardware drawer look up the frozen teammate module paths with
-Vite's eager glob. They display an unavailable state for missing files and report
-component render errors independently. The role PDF names the panel props, while
-callback signatures and the editor's node lookup source still require coordination.
+The HTTP client supports health, presets, analyze and execute, with typed
+cancellation, timeout, validation, status and decode errors. It also prepares
+typed calls for the published fallback impact route and attachment export.
+The workbench keeps its existing client SVG and PNG downloads. The live backend
+report download still needs integration verification.
 
-The Run action sends only backend-provided Python and C preset source for execution.
-Edited source stays ineligible until the sandbox isolation and edit/re-run contract
-are agreed. CPU state supplied by the sandbox is simulated. Test fixtures are scoped
-to the test suite.
+## Execution lifecycle and isolation
+
+Inputs and source edits invalidate the previous trace immediately. Source edits
+also debounce analysis and retain the initial preset files. Playback uses an
+execution cursor independent of inspection. Follow Execution synchronizes the
+editor to the playback cursor. Scrubbing or selecting a hardware timeline step
+opens that source location intentionally. Source, AI and hardware panels use
+the frozen prop names and load from the guarded Vite glob.
+
+A run snapshots the current files, inputs, entry, step limit and requested mode.
+Code-performance baselines require successful runs with different source content,
+equivalent input values, the same preset and known runtime settings, and the
+same actual sandbox mode. Input changes invalidate the displayed comparison.
+Failed or timed-out runs cannot replace a successful baseline.
+
+The current runner may fall back to a host subprocess even when a request specifies
+`mode: "docker"`. Edited source stays disabled until the backend guarantees
+Docker-only execution and fails closed. Trusted Python presets require Docker to
+be advertised by the health endpoint. Trusted C presets use the C VM. CPU state
+is simulated.
+
+HTTP is the default execution transport. The WebSocket option uses the published
+direct ExecuteRequest and `started`, `trace_step`, `complete`, and `error`
+messages. The server buffers execution before sending trace steps. The client
+exposes steps as they arrive and supplies the final trace to teammate panels on
+completion. Cancellation closes the connection or aborts the HTTP request.
+The published server provides no guarantee that disconnecting stops work
+already running in its worker thread. There is no automatic execution fallback
+or retry. Protocol and race fixtures live only in the test suite.

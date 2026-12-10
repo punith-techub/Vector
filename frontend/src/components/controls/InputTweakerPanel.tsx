@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import { SlidersHorizontal } from 'lucide-react'
 import { useWorkspaceStore } from '../../store/useWorkspaceStore'
 
@@ -17,7 +17,9 @@ export function InputTweakerPanel() {
 function PresetInputs() {
   const preset = useWorkspaceStore((state) => state.preset)
   const inputs = useWorkspaceStore((state) => state.inputs)
-  const running = useWorkspaceStore((state) => state.running)
+  const replaceInputs = useWorkspaceStore((state) => state.replaceInputs)
+  const resetInputs = useWorkspaceStore((state) => state.resetInputs)
+  const [draft, setDraft] = useState<string | null>(null)
   return <form onSubmit={(event) => {
     event.preventDefault()
     const field = event.currentTarget.elements.namedItem('inputs')
@@ -25,7 +27,8 @@ function PresetInputs() {
     try {
       const value: unknown = JSON.parse(field.value)
       if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error()
-      useWorkspaceStore.setState({ inputs: value as Record<string, unknown>, error: null })
+      replaceInputs(value as Record<string, unknown>)
+      setDraft(null)
       field.setCustomValidity('')
     } catch {
       field.setCustomValidity('Enter a valid JSON object.')
@@ -34,9 +37,20 @@ function PresetInputs() {
   }}>
     <p>{preset?.description}</p>
     <label>Preset inputs (JSON)
-      <textarea name="inputs" rows={4} spellCheck={false} defaultValue={JSON.stringify(inputs, null, 2)}
-        onChange={(event) => event.target.setCustomValidity('')} />
+      <textarea name="inputs" rows={4} spellCheck={false} value={draft ?? JSON.stringify(inputs, null, 2)}
+        onChange={(event) => {
+          event.target.setCustomValidity('')
+          setDraft(event.target.value)
+        }} />
     </label>
-    <button className="button" type="submit" disabled={running}>Apply inputs</button>
+    <div className="input-actions">
+      <button className="button" type="submit" disabled={draft === null}>Apply inputs</button>
+      <button className="button" type="button" onClick={(event) => {
+        const field = event.currentTarget.form?.elements.namedItem('inputs')
+        if (field instanceof HTMLTextAreaElement) field.setCustomValidity('')
+        setDraft(null)
+        resetInputs()
+      }}>Reset inputs</button>
+    </div>
   </form>
 }

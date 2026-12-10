@@ -1,10 +1,10 @@
-import { Component, useEffect, useId, useRef, useState, type ComponentType, type ErrorInfo, type KeyboardEvent, type ReactNode } from 'react'
+import { Component, useEffect, useId, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Activity, Box, ChevronDown, ChevronsUpDown, CircleAlert, Code2, Cpu, Download, GitBranch,
   Layers3, Network, Play, Search, Sparkles, SquareTerminal,
 } from 'lucide-react'
 import type { AbstractionLevel } from './api/client'
-import { useWorkspaceStore } from './store/useWorkspaceStore'
+import { runUnavailable, selectEditorStep, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
 import { InputTweakerPanel } from './components/controls/InputTweakerPanel'
 import { PlaybackBar } from './components/controls/PlaybackBar'
@@ -30,8 +30,8 @@ class PanelBoundary extends Component<{ title: string; children: ReactNode }, { 
     return { failed: true }
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('AURA panel failed to render', this.props.title, error, info.componentStack)
+  componentDidCatch() {
+    if (import.meta.env.DEV) console.error('AURA panel failed to render:', this.props.title)
   }
 
   render() {
@@ -58,35 +58,39 @@ function TeammatePanel({ folder, name, title, props }: {
 
 export default function App() {
   const workspace = useWorkspaceStore()
-  const { connect, preset, graph, trace, presets, connection, error, edited, running, analyzing,
-    files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, selectNode, selectStep,
-    editFile, run, analyze, loadPreset } = workspace
+  const { connect, preset, graph, trace, presets, connection, running, analyzing, analysisPending,
+    files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, selectNode, navigateToStep,
+    editFile, run, loadPreset, setAbstractionLevel, setImpactFilter, setActiveFile,
+    cancelExecution, cancelAnalysis, connectionError, analysisError, executionError, traceStale } = workspace
   const [tab, setTab] = useState<Tab>('source')
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
+  const [transport, setTransport] = useState<'rest' | 'stream'>('rest')
   const viewport = useRef<HTMLDivElement>(null)
   const tabButtons = useRef<Array<HTMLButtonElement | null>>([])
   const panelId = useId()
 
   useEffect(() => { void connect() }, [connect])
 
-  const backendReady = connection === 'connected'
+  const backendReady = connection === 'connected' || connection === 'degraded'
   const hasGraph = Boolean(graph?.nodes.length)
-  const canRun = backendReady && Boolean(preset) && !edited && !running && !analyzing &&
-    (preset?.language === 'python' || preset?.language === 'c')
-  const activeStep = trace?.steps[currentStepIndex] ?? null
+  const runReason = runUnavailable(workspace)
+  const canRun = backendReady && !runReason && !running && !analyzing && !analysisPending
+  const activeStep = selectEditorStep(workspace)
   const selectedNode = graph?.nodes.find((node) => node.id === selectedNodeId) ?? null
-  const connectionLabel = connection === 'checking' ? 'Connecting' : backendReady ? 'Backend connected' : 'Backend offline'
+  const connectionLabel = { checking: 'Connecting', connected: 'Backend connected',
+    degraded: 'Backend degraded', offline: 'Backend offline' }[connection]
   const [folder, componentName] = panelNames[tab]
   const tabLabel = tabs.find((item) => item.id === tab)?.label ?? 'Inspector'
   const panelProps = {
     source: {
-      files, activeFile, selectedNode, activeStep, onEditCode: editFile, onCursorSelectNode: selectNode,
-      onRunSandbox: run,
-      onChangeFile: (path: string) => {
-        if (files.some((file) => file.path === path)) useWorkspaceStore.setState({ activeFile: path })
+      files, activeFile, selectedNode: activeStep ? null : selectedNode, activeStep, onEditCode: editFile,
+      onCursorSelectNode: (id: string) => {
+        if (!selectEditorStep(useWorkspaceStore.getState())) selectNode(id)
       },
+      onRunSandbox: () => void run(transport), onChangeFile: setActiveFile,
     },
     assistant: { graph, trace, selectedNodeId, onJumpToNode: selectNode, onApplySuggestedCode: editFile },
     bottlenecks: { bottlenecks: trace?.bottlenecks ?? [], baselineTrace, currentTrace: trace, onJumpToNode: selectNode },
@@ -106,11 +110,11 @@ export default function App() {
   async function download(format: 'svg' | 'png') {
     if (!viewport.current || exporting) return
     setExporting(true)
-    useWorkspaceStore.setState({ error: null })
+    setExportError(null)
     try {
       await exportGraph(viewport.current, format)
     } catch {
-      useWorkspaceStore.setState({ error: 'Graph export failed.' })
+      setExportError('Graph export failed.')
     } finally {
       setExporting(false)
     }
@@ -135,16 +139,21 @@ export default function App() {
         </label>
         <div className="top-actions">
           <span className={'connection ' + connection} role="status"><i />{connectionLabel}</span>
-          <button className="button run-button" disabled={!canRun}
-            title={edited ? 'Execution for edited code is unavailable pending sandbox isolation' :
-              canRun ? 'Run the selected preset' : 'Requires a connected Python or C preset'}
-            onClick={() => void run()}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>
+          {backendReady && !runReason && <select className="speed" aria-label="Execution transport"
+            value={transport} disabled={running} onChange={(event) =>
+              setTransport(event.target.value === 'stream' ? 'stream' : 'rest')}>
+            <option value="rest">HTTP</option><option value="stream">WebSocket</option>
+          </select>}
+          <button className="button run-button" disabled={!canRun} title={runReason ??
+            (canRun ? 'Run the current workspace' : 'Wait for the current operation')}
+            onClick={() => void run(transport)}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>
+          {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
           {hasGraph ? <details className="export-menu">
             <summary className="button"><Download size={15} /> Export <ChevronDown size={13} /></summary>
             <div className="export-options">
               <button disabled={exporting} onClick={() => void download('svg')}>Download SVG</button>
               <button disabled={exporting} onClick={() => void download('png')}>Download PNG</button>
-              <button disabled title="Awaiting the backend export contract">Interactive HTML</button>
+              <button disabled title="Backend report download still needs integration verification">Interactive HTML</button>
             </div>
           </details> : <button className="button" title="Load a graph to export" disabled><Download size={15} /> Export</button>}
         </div>
@@ -163,19 +172,33 @@ export default function App() {
               <label className="abstraction">
                 <Layers3 size={15} aria-hidden="true" />
                 <select aria-label="Abstraction level" value={workspace.abstractionLevel} disabled={!hasGraph || analyzing}
-                  onChange={(event) => void analyze(Number(event.target.value) as AbstractionLevel)}>
+                  onChange={(event) => void setAbstractionLevel(Number(event.target.value) as AbstractionLevel)}>
                   <option value={1}>Modules</option><option value={2}>Functions</option><option value={3}>Statements</option>
                 </select>
               </label>
               {hasGraph && <select className="impact" aria-label="Dependency impact" disabled={!selectedNode}
                 value={workspace.impactFilter} onChange={(event) =>
-                  useWorkspaceStore.setState({ impactFilter: event.target.value as typeof workspace.impactFilter })}>
+                  setImpactFilter(event.target.value as typeof workspace.impactFilter)}>
                 <option value="off">Impact off</option><option value="upstream">Upstream</option>
                 <option value="downstream">Downstream</option><option value="both">Both</option>
               </select>}
             </div>
           </div>
-          {error && <div className="notice" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</div>}
+          {backendReady && connectionError && <div className="notice" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />{connectionError}
+            <button className="button" onClick={() => void connect()}>Retry presets</button>
+          </div>}
+          {analysisError && <div className="notice" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />{analysisError}
+            {hasGraph && <button className="button" onClick={() => void workspace.analyze()}>Retry analysis</button>}
+          </div>}
+          {(executionError || exportError) && <div className="notice" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />{[executionError, exportError].filter(Boolean).join(' ')}
+          </div>}
+          {(analyzing || analysisPending) && <div className="operation-status" role="status">
+            {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
+            <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
+          </div>}
           <SkillTreeCanvas query={query} viewport={viewport} onRetry={() => void connect()} />
           <InputTweakerPanel />
           <PlaybackBar />
@@ -184,7 +207,7 @@ export default function App() {
             {hardwareOpen && <div className="hardware-body">
               <PanelBoundary title="Hardware">
                 <TeammatePanel folder="hardware" name="HardwareVizPanel" title="Hardware"
-                  props={{ trace, currentStepIndex, onSelectStep: selectStep, onJumpToNode: selectNode }} />
+                  props={{ trace, currentStepIndex, onSelectStep: navigateToStep, onJumpToNode: selectNode }} />
               </PanelBoundary>
             </div>}
           </details>
@@ -213,8 +236,9 @@ export default function App() {
 
       <footer className="statusbar">
         <span><GitBranch size={13} aria-hidden="true" /> {preset?.title ?? 'No preset selected'}</span>
-        <span>{trace ? 'Execution ' + trace.status : analyzing ? 'Analyzing source' :
-          backendReady ? 'API connected' : connection === 'checking' ? 'Checking API' : 'API disconnected'}</span>
+        <span>{running ? 'Executing' : traceStale ? 'Run again to refresh the trace' : trace ? 'Execution ' + trace.status :
+          preset && runReason ? runReason : backendReady ? 'API connected' :
+            connection === 'checking' ? 'Checking API' : 'API disconnected'}</span>
       </footer>
     </div>
   )

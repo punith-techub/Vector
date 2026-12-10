@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { api } from '../api/client'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
+import { binarySearch, graph, health } from './fixtures'
 
 let container: HTMLDivElement
 let root: Root
@@ -22,7 +23,7 @@ function button(label: string) {
 
 beforeEach(() => {
   Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
-  useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true)
+  useWorkspaceStore.getState().reset()
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -87,7 +88,7 @@ describe('AURA CodeViz foundation', () => {
 
   it('recovers from an offline startup after Retry connection', async () => {
     const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(Response.json({ status: 'ok' }))
+      .mockResolvedValueOnce(Response.json(health))
       .mockResolvedValueOnce(Response.json([]))
     vi.stubGlobal('fetch', fetch)
     await render()
@@ -100,8 +101,8 @@ describe('AURA CodeViz foundation', () => {
 
   it('reports a malformed preset response while keeping the workbench usable', async () => {
     vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce(Response.json({ status: 'ok' }))
-      .mockResolvedValueOnce(Response.json({ presets: [{ id: 'invalid' }] })))
+      .mockResolvedValueOnce(Response.json(health))
+      .mockResolvedValueOnce(Response.json([{ id: 'invalid' }])))
     await render()
 
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('presets could not be loaded')
@@ -111,25 +112,22 @@ describe('AURA CodeViz foundation', () => {
   })
 
   it('uses a real API request for preset analysis and rejects execution after an edit', async () => {
-    const files = [{ path: 'main.py', content: 'print(1)', language: 'python' }]
+    const files = binarySearch.files
     const fetch = vi.fn()
-      .mockResolvedValueOnce(Response.json({ status: 'ok' }))
-      .mockResolvedValueOnce(Response.json([{
-        id: 'fixture', title: 'Test preset', category: 'test', language: 'python', files,
-        entry_file: 'main.py', default_inputs: {}, input_schema: {}, description: 'Test-only fixture',
-      }]))
-      .mockResolvedValueOnce(Response.json({ root_node_id: 'root', nodes: [], edges: [], impact_map: {} }))
-      .mockResolvedValueOnce(Response.json({ root_node_id: 'root', nodes: [], edges: [], impact_map: {} }))
+      .mockResolvedValueOnce(Response.json(health))
+      .mockResolvedValueOnce(Response.json([binarySearch]))
+      .mockResolvedValueOnce(Response.json(graph))
     vi.stubGlobal('fetch', fetch)
 
     await useWorkspaceStore.getState().connect()
-    await useWorkspaceStore.getState().loadPreset('fixture')
+    await useWorkspaceStore.getState().loadPreset(binarySearch.id)
     expect(fetch.mock.calls[2]?.[0]).toBe('/api/analyze')
     expect(JSON.parse(String(fetch.mock.calls[2]?.[1]?.body))).toEqual({
       files, entry_file: 'main.py', language: 'auto', abstraction_level: 2,
     })
-    useWorkspaceStore.getState().editFile('main.py', 'print(2)')
+    useWorkspaceStore.getState().editFile('main.py', '# edited test-only source')
     await useWorkspaceStore.getState().run()
     expect(fetch.mock.calls.map((call) => call[0])).not.toContain('/api/execute')
+    useWorkspaceStore.getState().cancelAnalysis()
   })
 })

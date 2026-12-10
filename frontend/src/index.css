@@ -78,6 +78,10 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
 .canvas-empty h2 { font-size: 21px; font-weight: 650; letter-spacing: -0.03em; }
 .canvas-empty p { color: var(--muted); margin: 7px 0 15px; }
 .notice { display: flex; align-items: center; gap: 8px; padding: 8px 18px; color: var(--error); background: #211820; border-bottom: 1px solid var(--line); }
+.operation-status { display: flex; align-items: center; gap: 10px; padding: 6px 18px; color: var(--muted); }
+.input-actions, .playback-follow { display: flex; align-items: center; gap: 7px; }
+.playback-follow { color: var(--muted); font-size: 12px; }
+.playback-follow input { accent-color: var(--execution); }
 
 .inspector { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); }
 .inspector-title { display: flex; align-items: center; gap: 8px; height: 55px; padding: 0 16px; font-weight: 650; }
@@ -121,6 +125,7 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
 .skill-node { position: relative; display: flex; gap: 5px; align-items: start; width: 210px; height: 78px; padding: 10px; border: 1px solid #3b4a62; background: var(--panel); border-radius: 6px; color: var(--text); }
 .react-flow__node.selected .skill-node { border-color: var(--execution); }
 .bottleneck-node .skill-node { border-color: var(--warning); }
+.execution-node .skill-node { outline: 2px solid var(--execution); outline-offset: 3px; }
 .node-label { display: grid; gap: 6px; text-align: left; min-width: 0; flex: 1; padding: 2px; }
 .node-kind { display: flex; gap: 4px; align-items: center; color: var(--muted); font: 11px var(--mono); }
 .node-label strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

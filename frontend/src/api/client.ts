@@ -1,140 +1,250 @@
-// Provisional wire types for this foundation. Replace with Punith's canonical
-// contracts/types.ts exports when they land. Keep protocol parsing in this module.
-export type Language = 'python' | 'c' | 'java' | 'cobol' | 'fortran'
-export type CodeFile = { path: string; content: string; language?: Language | null }
-export type AbstractionLevel = 1 | 2 | 3
-export type Preset = {
-  id: string
-  title: string
-  category: string
-  language: string
-  files: CodeFile[]
-  entry_file: string
-  default_inputs: Record<string, unknown>
-  input_schema: unknown
-  description: string
-}
-export type GraphNode = {
-  id: string
-  label: string
-  kind: string
-  file_path: string
-  start_line: number
-  end_line: number
-  parent_id?: string | null
-  complexity: number
-}
-export type GraphEdge = { id: string; source: string; target: string; kind: string }
-export type CodeGraph = {
-  root_node_id: string
-  nodes: GraphNode[]
-  edges: GraphEdge[]
-  impact_map: Record<string, { upstream: string[]; downstream: string[] }>
-}
-export type TraceStep = { step_index: number; node_id: string; file_path: string; line: number }
-export type Bottleneck = { node_id: string; file_path: string; line: number; severity: string; reason: string }
-export type Trace = {
-  status: 'ok' | 'error' | 'timeout'
-  stdout: string
-  stderr: string
-  steps: TraceStep[]
-  bottlenecks: Bottleneck[]
+import {
+  edgeKinds, executionStatuses, heapStatuses, inputWidgets, languages, nodeKinds, pipelineStages,
+  presetKinds, sandboxModes, severities, traceEvents,
+  type AnalyzeRequest, type CodeFile, type CodeGraphResponse, type ExecuteRequest,
+  type ExecutionTraceResponse, type ExportRequest, type GraphEdge, type GraphNode, type HealthResponse,
+  type ImpactEntry, type InputFieldSchema, type Preset, type SemanticGroup, type TraceStep,
+} from './contracts'
+
+export type * from './contracts'
+export type CodeGraph = CodeGraphResponse
+export type Trace = ExecutionTraceResponse
+
+type ErrorKind = 'cancelled' | 'timeout' | 'network' | 'http' | 'validation' | 'json' | 'response' | 'policy' | 'stream'
+
+export class ApiError extends Error {
+  constructor(readonly kind: ErrorKind, message: string, readonly status?: number, readonly validationCount?: number) {
+    super(message)
+    this.name = 'ApiError'
+  }
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const text = (value: unknown): value is string => typeof value === 'string'
+const id = (value: unknown): value is string => text(value) && value.trim().length > 0
+const bool = (value: unknown): value is boolean => typeof value === 'boolean'
+const number = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+const metric = (value: unknown): value is number => number(value) && value >= 0
+const integer = (value: unknown): value is number => metric(value) && Number.isSafeInteger(value)
+const line = (value: unknown): value is number => integer(value) && value > 0
+const level = (value: unknown) => value === 1 || value === 2 || value === 3
+const list = <T>(value: unknown, check: (item: unknown) => item is T): value is T[] =>
+  Array.isArray(value) && value.every(check)
+const oneOf = <T extends string>(value: unknown, values: readonly T[]): value is T =>
+  values.some((member) => member === value)
+const unique = (values: string[]) => new Set(values).size === values.length
+const optionalText = (value: unknown) => value == null || text(value)
+const impactEntry = (value: unknown): value is ImpactEntry =>
+  record(value) && list(value.upstream, id) && list(value.downstream, id)
 
 function codeFile(value: unknown): value is CodeFile {
-  return record(value) && typeof value.path === 'string' && typeof value.content === 'string' &&
-    (value.language == null || ['python', 'c', 'java', 'cobol', 'fortran'].includes(String(value.language)))
+  return record(value) && id(value.path) && text(value.content) &&
+    (value.language == null || oneOf(value.language, languages))
+}
+
+function inputField(value: unknown): value is InputFieldSchema {
+  return record(value) && id(value.name) && text(value.label) && oneOf(value.widget, inputWidgets) &&
+    (value.description === undefined || text(value.description)) && optionalText(value.item_format) &&
+    [value.min, value.max, value.step].every((item) => item == null || number(item)) &&
+    [value.options, value.allowed_ops].every((item) => item === undefined || list(item, text))
 }
 
 function preset(value: unknown): value is Preset {
-  return record(value) && typeof value.id === 'string' && typeof value.title === 'string' &&
-    typeof value.language === 'string' && typeof value.entry_file === 'string' &&
-    typeof value.category === 'string' && typeof value.description === 'string' &&
-    'input_schema' in value && record(value.default_inputs) && Array.isArray(value.files) &&
-    value.files.every(codeFile)
+  return record(value) && id(value.id) && text(value.title) && oneOf(value.language, languages) &&
+    id(value.entry_file) && text(value.category) && text(value.description) && record(value.default_inputs) &&
+    list(value.files, codeFile) && unique(value.files.map((file) => file.path)) &&
+    value.files.some((file) => file.path === value.entry_file) &&
+    record(value.input_schema) && oneOf(value.input_schema.kind, presetKinds) &&
+    bool(value.input_schema.executable) && list(value.input_schema.fields, inputField) &&
+    unique(value.input_schema.fields.map((field) => field.name))
 }
 
 function graphNode(value: unknown): value is GraphNode {
-  return record(value) && typeof value.id === 'string' && typeof value.label === 'string' &&
-    typeof value.kind === 'string' && typeof value.file_path === 'string' &&
-    typeof value.start_line === 'number' && typeof value.end_line === 'number' &&
-    (value.parent_id == null || typeof value.parent_id === 'string') && typeof value.complexity === 'number'
+  return record(value) && id(value.id) && text(value.label) && oneOf(value.kind, nodeKinds) &&
+    id(value.file_path) && line(value.start_line) && line(value.end_line) && value.end_line >= value.start_line &&
+    optionalText(value.parent_id) && optionalText(value.group_id) && integer(value.complexity) &&
+    text(value.summary) && text(value.code_snippet)
 }
 
-function graphEdge(value: unknown): value is GraphEdge {
-  return record(value) && typeof value.id === 'string' && typeof value.source === 'string' &&
-    typeof value.target === 'string' && typeof value.kind === 'string'
+function edge(value: unknown): value is GraphEdge {
+  return record(value) && id(value.id) && id(value.source) && id(value.target) &&
+    oneOf(value.kind, edgeKinds) && optionalText(value.label)
 }
 
-function traceStep(value: unknown): value is TraceStep {
-  return record(value) && typeof value.step_index === 'number' && typeof value.node_id === 'string' &&
-    typeof value.file_path === 'string' && typeof value.line === 'number'
+function group(value: unknown): value is SemanticGroup {
+  return record(value) && id(value.id) && text(value.label) && text(value.description) &&
+    list(value.node_ids, id) && unique(value.node_ids) && level(value.abstraction_level)
 }
 
-function impactMap(value: unknown): value is CodeGraph['impact_map'] {
-  return record(value) && Object.values(value).every((entry) =>
-    record(entry) && Array.isArray(entry.upstream) && Array.isArray(entry.downstream) &&
-    [...entry.upstream, ...entry.downstream].every((id) => typeof id === 'string'),
-  )
+function graph(value: unknown): value is CodeGraphResponse {
+  if (!record(value) || !id(value.project_id) || !id(value.language) || !id(value.root_node_id) ||
+    !list(value.nodes, graphNode) || !list(value.edges, edge) || !list(value.groups, group) ||
+    !record(value.impact_map) || !list(value.warnings, text)) return false
+  const nodes = new Set(value.nodes.map((node) => node.id))
+  const groups = new Set(value.groups.map((item) => item.id))
+  return nodes.size === value.nodes.length && groups.size === value.groups.length &&
+    unique(value.edges.map((item) => item.id)) && (nodes.size === 0 || nodes.has(value.root_node_id)) &&
+    value.nodes.every((node) => (!node.parent_id || (nodes.has(node.parent_id) && node.id !== node.parent_id)) &&
+      (!node.group_id || groups.has(node.group_id))) &&
+    value.edges.every((item) => nodes.has(item.source) && nodes.has(item.target)) &&
+    value.groups.every((item) => item.node_ids.every((node) => nodes.has(node))) &&
+    Object.entries(value.impact_map).every(([node, item]) => nodes.has(node) && impactEntry(item) &&
+      [...item.upstream, ...item.downstream].every((reference) => nodes.has(reference)))
 }
 
-function bottleneck(value: unknown): value is Bottleneck {
-  return record(value) && typeof value.node_id === 'string' && typeof value.file_path === 'string' &&
-    typeof value.line === 'number' && typeof value.severity === 'string' && typeof value.reason === 'string'
+function ram(value: unknown) {
+  return record(value) && integer(value.current_bytes) && integer(value.peak_bytes) &&
+    value.current_bytes <= value.peak_bytes && metric(value.fragmentation_pct) && value.fragmentation_pct <= 100 &&
+    Array.isArray(value.heap_blocks) && value.heap_blocks.every((block: unknown) =>
+      record(block) && id(block.addr) && integer(block.size_bytes) && text(block.label) &&
+      oneOf(block.status, heapStatuses) && integer(block.alloc_step)) &&
+    Array.isArray(value.stack_frames) && value.stack_frames.every((frame: unknown) =>
+      record(frame) && text(frame.fn_name) && integer(frame.frame_id) && record(frame.variables) &&
+      Object.values(frame.variables).every((entry) => record(entry) && 'value' in entry &&
+        text(entry.type) && text(entry.addr) && optionalText(entry.points_to)))
 }
 
-async function request(path: string, options: RequestInit = {}): Promise<unknown> {
-  const response = await fetch('/api' + path, {
-    ...options,
-    signal: options.signal ?? AbortSignal.timeout(8000),
-    headers: { Accept: 'application/json', ...options.headers },
-  })
-  if (!response.ok) throw new Error('Request failed (HTTP ' + response.status + ').')
-  return response.json()
+function cpu(value: unknown) {
+  return record(value) && integer(value.pc_line) && integer(value.cycle_count) &&
+    oneOf(value.stage, pipelineStages) && text(value.instruction) && metric(value.line_time_us) &&
+    record(value.registers) && Object.values(value.registers).every((item) => text(item) ||
+      (number(item) && Number.isSafeInteger(item))) && record(value.flags) &&
+    bool(value.flags.ZF) && bool(value.flags.LT) && bool(value.flags.GT)
 }
 
-function post(body: unknown): RequestInit {
-  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+export function isTraceStep(value: unknown): value is TraceStep {
+  // The runner may emit an empty node ID for a source line with no graph match.
+  return record(value) && integer(value.step_index) && text(value.node_id) && id(value.file_path) &&
+    line(value.line) && oneOf(value.event, traceEvents) && text(value.operation_label) &&
+    ram(value.ram) && cpu(value.cpu)
+}
+
+function trace(value: unknown): value is ExecutionTraceResponse {
+  return record(value) && oneOf(value.status, executionStatuses) && text(value.stdout) &&
+    text(value.stderr) && metric(value.duration_ms) && oneOf(value.sandbox_mode, sandboxModes) &&
+    list(value.steps, isTraceStep) && value.steps.every((step, index) => step.step_index === index) &&
+    Array.isArray(value.bottlenecks) && value.bottlenecks.every((item: unknown) =>
+      record(item) && text(item.node_id) && id(item.file_path) && line(item.line) &&
+      oneOf(item.severity, severities) && text(item.reason) && metric(item.avg_time_us) &&
+      integer(item.peak_alloc_bytes))
+}
+
+function health(value: unknown): value is HealthResponse {
+  return record(value) && (value.status === 'ok' || value.status === 'degraded') &&
+    value.service === 'vector-backend' && id(value.version) && list(value.sandbox_modes, id) &&
+    bool(value.docker_available) && record(value.routes) && Object.values(value.routes).every(bool)
+}
+
+function parse<T>(value: unknown, check: (data: unknown) => data is T, name: string): T {
+  if (!check(value)) throw new ApiError('response', 'The backend returned an invalid ' + name + ' response.')
+  return value
+}
+
+const cancelled = () => new ApiError('cancelled', 'Request cancelled.')
+const timeout = () => new ApiError('timeout', 'The request timed out.')
+type Options = { signal?: AbortSignal; timeoutMs?: number }
+type Request = Options & { body?: unknown; download?: 'html' | 'json' }
+
+export function serializeRequest(body: unknown): string {
+  try {
+    const json = JSON.stringify(body)
+    if (json !== undefined) return json
+  } catch {
+    // The input error below avoids surfacing private request data.
+  }
+  throw new ApiError('validation', 'The request contains values that cannot be sent as JSON.')
+}
+
+async function request(path: string, options: Request = {}): Promise<unknown> {
+  const { signal, timeoutMs = 8000, body, download } = options
+  if (signal?.aborted) throw cancelled()
+  const json = body === undefined ? undefined : serializeRequest(body)
+  const controller = new AbortController()
+  const abort = () => controller.abort(cancelled())
+  signal?.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(() => controller.abort(timeout()), timeoutMs)
+  try {
+    const response = await fetch('/api' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      signal: controller.signal,
+      headers: {
+        Accept: download === 'html' ? 'text/html' : 'application/json',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: json,
+    })
+    if (controller.signal.aborted) throw controller.signal.reason
+    if (!response.ok) {
+      if (response.status === 422) {
+        const data: unknown = await response.json().catch(() => null)
+        const count = record(data) && Array.isArray(data.detail) ? data.detail.length : undefined
+        throw new ApiError('validation', 'The backend rejected the request. Check the inputs and source settings.', 422, count)
+      }
+      throw new ApiError('http', 'Backend request failed (HTTP ' + response.status + ').', response.status)
+    }
+    if (download) {
+      const mime = download === 'html' ? 'text/html' : 'application/json'
+      if (response.headers.get('content-type')?.split(';')[0]?.trim() !== mime ||
+        !/^attachment\b/i.test(response.headers.get('content-disposition') ?? '')) {
+        throw new ApiError('response', 'The backend returned an invalid export response.')
+      }
+      return await response.blob()
+    }
+    try {
+      return await response.json()
+    } catch {
+      throw new ApiError('json', 'The backend returned invalid JSON.')
+    }
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason
+    if (error instanceof ApiError) throw error
+    throw new ApiError('network', 'Could not reach the backend.')
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
+export function assertExecutionRequest(input: ExecuteRequest) {
+  if (input.language !== 'python' && input.language !== 'c') throw new ApiError('policy', 'This language supports analysis only.')
+  if (input.mode !== 'docker') throw new ApiError('policy', 'Execution requires an explicit Docker-mode request.')
+  if (!input.files.some((file) => file.path === input.entry_file) ||
+    (input.max_steps !== undefined && (!line(input.max_steps) || input.max_steps > 5000))) {
+    throw new ApiError('validation', 'Check the execution entry file and step limit.')
+  }
+}
+
+export function parseExecutionTrace(value: unknown, language: ExecuteRequest['language']): ExecutionTraceResponse {
+  const result = parse(value, trace, 'execution trace')
+  if (result.sandbox_mode !== (language === 'python' ? 'docker' : 'c_vm')) {
+    throw new ApiError('policy', 'The backend reported an unexpected sandbox mode.')
+  }
+  return result
 }
 
 export const api = {
-  async ping() {
-    const result = await request('/health')
-    if (!record(result)) throw new Error('Unexpected health response.')
+  async ping(options?: Options) {
+    return parse(await request('/health', options), health, 'health')
   },
-  async presets(): Promise<Preset[]> {
-    const result = await request('/presets')
-    const records = record(result) ? result.presets : result
-    if (!Array.isArray(records) || !records.every(preset)) throw new Error('Unexpected preset response.')
-    return records
+  async presets(options?: Options) {
+    return parse(await request('/presets', options), (value): value is Preset[] =>
+      list(value, preset) && unique(value.map((item) => item.id)), 'preset catalog')
   },
-  async analyze(files: CodeFile[], entryFile: string, level: AbstractionLevel): Promise<CodeGraph> {
-    const result = await request('/analyze', post({
-      files, entry_file: entryFile, language: 'auto', abstraction_level: level,
-    }))
-    if (!record(result) || typeof result.root_node_id !== 'string' || !Array.isArray(result.nodes) ||
-      !result.nodes.every(graphNode) || !Array.isArray(result.edges) || !result.edges.every(graphEdge) ||
-      !impactMap(result.impact_map)) throw new Error('Unexpected analysis response.')
-
-    return { ...result, root_node_id: result.root_node_id, nodes: result.nodes,
-      edges: result.edges, impact_map: result.impact_map }
+  async analyze(body: AnalyzeRequest, options?: Options) {
+    return parse(await request('/analyze', { ...options, body }), graph, 'analysis')
   },
-  async execute(preset: Preset, inputs: Record<string, unknown>): Promise<Trace> {
-    const result = await request('/execute', post({
-      language: preset.language, files: preset.files, entry_file: preset.entry_file,
-      inputs, max_steps: 400, mode: 'docker',
-    }))
-    if (!record(result) || (result.status !== 'ok' && result.status !== 'error' && result.status !== 'timeout') ||
-      typeof result.stdout !== 'string' || typeof result.stderr !== 'string' || !Array.isArray(result.steps) ||
-      !result.steps.every(traceStep) || !Array.isArray(result.bottlenecks) ||
-      !result.bottlenecks.every(bottleneck)) {
-      throw new Error('Unexpected execution response.')
-    }
-    return { ...result, status: result.status, stdout: result.stdout, stderr: result.stderr,
-      steps: result.steps, bottlenecks: result.bottlenecks }
+  async execute(body: ExecuteRequest, options?: Options) {
+    assertExecutionRequest(body)
+    const result = await request('/execute', { timeoutMs: 20000, ...options, body })
+    return parseExecutionTrace(result, body.language)
+  },
+  async impact(body: { node_id: string; graph: CodeGraphResponse }, options?: Options) {
+    return parse(await request('/analyze/impact', { ...options, body }), impactEntry, 'impact')
+  },
+  async export(body: ExportRequest, options?: Options): Promise<Blob> {
+    const result = await request('/export', { ...options, body, download: body.format })
+    if (!(result instanceof Blob)) throw new ApiError('response', 'The backend returned an invalid download.')
+    return result
   },
 }

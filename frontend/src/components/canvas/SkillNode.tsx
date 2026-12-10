@@ -8,6 +8,7 @@ export type SkillFlowNode = Node<{ node: GraphNode; children: number }, 'skill'>
 export function SkillNode({ data }: NodeProps<SkillFlowNode>) {
   const expanded = useWorkspaceStore((state) => state.expandedNodeIds.has(data.node.id))
   const selectNode = useWorkspaceStore((state) => state.selectNode)
+  const toggleNode = useWorkspaceStore((state) => state.toggleNode)
   const Icon = ['branch', 'loop'].includes(data.node.kind) ? GitBranch : Box
   return (
     <div className="skill-node">
@@ -24,12 +25,7 @@ export function SkillNode({ data }: NodeProps<SkillFlowNode>) {
         aria-expanded={expanded}
         onClick={(event) => {
           event.stopPropagation()
-          useWorkspaceStore.setState((state) => {
-            const ids = new Set(state.expandedNodeIds)
-            if (ids.has(data.node.id)) ids.delete(data.node.id)
-            else ids.add(data.node.id)
-            return { expandedNodeIds: ids }
-          })
+          toggleNode(data.node.id)
         }}
       >{expanded ? <Minus size={13} /> : <Plus size={13} />} {data.children}</button>}
       <Handle type="source" position={Position.Bottom} />

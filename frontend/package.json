@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
@@ -20,6 +23,11 @@
     "react-dom": "18.3.1",
     "zustand": "^5.0.0"
   },
+  "overrides": {
+    "monaco-editor": {
+      "dompurify": "3.5.1"
+    }
+  },
   "devDependencies": {
     "@types/dagre": "^0.7.52",
     "@types/react": "^18.3.0",
@@ -30,6 +38,6 @@
     "tailwindcss": "^3.4.0",
     "typescript": "~5.9.3",
     "vite": "^6.0.0",
-    "vitest": "^3.2.0"
+    "vitest": "5.1.2"
   }
 }
