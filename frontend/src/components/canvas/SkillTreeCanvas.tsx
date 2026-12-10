@@ -88,26 +88,34 @@ export function SkillTreeCanvas({ query, viewport, onRetry }: Props) {
       ...(impact === 'downstream' || impact === 'both' ? neighbors?.downstream ?? [] : []),
     ])
     const flagged = new Set(trace?.bottlenecks.map((entry) => entry.node_id))
-    return layout.nodes.map((node) => ({
-      ...node, selected: node.id === selected,
-      style: { opacity: impact !== 'off' && selected && node.id !== selected && !affected.has(node.id) ? 0.35 : 1 },
-      className: flagged.has(node.id) ? 'bottleneck-node' : undefined,
-    }))
-  }, [graph, impact, layout.nodes, selected, trace])
+    const activeNodeId = trace?.steps[stepIndex]?.node_id
+    return layout.nodes.map((node) => {
+      const classes = [
+        flagged.has(node.id) ? 'bottleneck-node' : '',
+        node.id === activeNodeId ? 'active-step-node' : '',
+      ].filter(Boolean).join(' ')
+      return {
+        ...node,
+        selected: node.id === selected,
+        style: { opacity: impact !== 'off' && selected && node.id !== selected && !affected.has(node.id) ? 0.35 : 1 },
+        className: classes || undefined,
+      }
+    })
+  }, [graph, impact, layout.nodes, selected, stepIndex, trace])
 
   const edges = useMemo<Edge[]>(() => {
     const previous = trace?.steps[stepIndex - 1]?.node_id
     const current = trace?.steps[stepIndex]?.node_id
-    const matching = previous === current ? [] : graph?.edges.filter(
-      (edge) => edge.source === previous && edge.target === current,
-    )
-    const activeEdge = matching?.length === 1 ? matching[0]?.id : undefined
+    const matching = previous && current && previous !== current
+      ? layout.edges.filter((edge) => edge.source === previous && edge.target === current)
+      : []
+    const activeEdge = matching[0]?.id
     return layout.edges.map((edge) => ({
       id: edge.id, type: 'flowing', source: edge.source, target: edge.target, animated: edge.id === activeEdge,
       style: { stroke: edge.id === activeEdge ? '#22D3EE' : (edgeColors[edge.kind] ?? '#627188'),
         strokeWidth: edge.id === activeEdge ? 3 : 1.5 },
     }))
-  }, [graph, layout.edges, stepIndex, trace])
+  }, [layout.edges, stepIndex, trace])
 
   const offline = connection === 'offline'
   const heading = analyzing ? 'Analyzing source' : graph ? 'No matching nodes' :

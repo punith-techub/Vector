@@ -25,6 +25,7 @@ from contracts.schemas import (
 )
 from app.sandbox.c_memory_sim import simulate_c_program
 from app.sandbox.docker_executor import execute_python_docker, is_docker_available
+from app.sandbox.fallback_analyzer import build_fallback_code_graph
 from app.sandbox.python_tracer import execute_python_isolated
 
 _C_LANGUAGE = tree_sitter.Language(tree_sitter_c.language())
@@ -276,6 +277,15 @@ def resolve_graph_nodes(request: ExecuteRequest) -> list[GraphNode]:
     eshan_nodes = _try_eshan_analyzer(request)
     if eshan_nodes:
         return eshan_nodes
+    req_obj = AnalyzeRequest(
+        files=request.files,
+        entry_file=request.entry_file or None,
+        language=request.language,
+        abstraction_level=3,
+    )
+    fallback_graph = build_fallback_code_graph(req_obj)
+    if fallback_graph.nodes:
+        return fallback_graph.nodes
     if request.language == "c":
         return _build_c_fallback_nodes(request.files)
     return _build_python_fallback_nodes(request.files)

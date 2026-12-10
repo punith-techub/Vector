@@ -22,6 +22,13 @@ function button(label: string) {
 
 beforeEach(() => {
   Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+  if (!('ResizeObserver' in globalThis)) {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+  }
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true)
   container = document.createElement('div')
   document.body.append(container)
@@ -131,5 +138,92 @@ describe('AURA CodeViz foundation', () => {
     useWorkspaceStore.getState().editFile('main.py', 'print(2)')
     await useWorkspaceStore.getState().run()
     expect(fetch.mock.calls.map((call) => call[0])).not.toContain('/api/execute')
+  })
+
+  it('expands progressive branches, auto-expands ancestors during playback, and exports HTML', async () => {
+    const files = [{ path: 'binary_search.py', content: 'def binary_search(arr, key):\n    while True:\n        pass\n', language: 'python' }]
+    const graph = {
+      project_id: 'bs',
+      language: 'python',
+      root_node_id: 'binary_search.py',
+      nodes: [
+        { id: 'binary_search.py', label: 'binary_search.py', kind: 'module', file_path: 'binary_search.py', start_line: 1, end_line: 3, parent_id: null, complexity: 2, summary: 'mod', code_snippet: '' },
+        { id: 'binary_search.binary_search', label: 'binary_search()', kind: 'function', file_path: 'binary_search.py', start_line: 1, end_line: 3, parent_id: 'binary_search.py', complexity: 2, summary: 'fn', code_snippet: '' },
+        { id: 'binary_search.py:L2:loop', label: 'while True', kind: 'loop', file_path: 'binary_search.py', start_line: 2, end_line: 3, parent_id: 'binary_search.binary_search', complexity: 1, summary: 'loop', code_snippet: '' },
+      ],
+      edges: [
+        { id: 'e1', source: 'binary_search.binary_search', target: 'binary_search.py:L2:loop', kind: 'control_true' },
+      ],
+      groups: [],
+      impact_map: {},
+      warnings: [],
+    }
+    const trace = {
+      status: 'ok',
+      stdout: 'Found key=16',
+      stderr: '',
+      duration_ms: 4.2,
+      sandbox_mode: 'local_isolated',
+      steps: [
+        {
+          step_index: 0,
+          node_id: 'binary_search.binary_search',
+          file_path: 'binary_search.py',
+          line: 1,
+          event: 'call',
+          operation_label: 'Enter binary_search()',
+          ram: { stack_frames: [], heap_blocks: [], current_bytes: 64, peak_bytes: 64, fragmentation_pct: 0 },
+          cpu: { pc_line: 1, cycle_count: 1, stage: 'DECODE', instruction: 'CALL', registers: {}, flags: { ZF: false, LT: false, GT: false }, line_time_us: 2.0 },
+        },
+        {
+          step_index: 1,
+          node_id: 'binary_search.py:L2:loop',
+          file_path: 'binary_search.py',
+          line: 2,
+          event: 'branch',
+          operation_label: 'while True',
+          ram: { stack_frames: [], heap_blocks: [], current_bytes: 128, peak_bytes: 128, fragmentation_pct: 0 },
+          cpu: { pc_line: 2, cycle_count: 3, stage: 'EXECUTE', instruction: 'LOOP', registers: {}, flags: { ZF: false, LT: false, GT: false }, line_time_us: 3.0 },
+        },
+      ],
+      bottlenecks: [],
+    }
+
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ status: 'ok' }))
+      .mockResolvedValueOnce(Response.json([{
+        id: 'binary-search-lab', title: 'Binary Search Lab', category: 'Algorithms', language: 'python',
+        files, entry_file: 'binary_search.py', default_inputs: { arr: [2, 5, 16], key: 16 },
+        input_schema: {
+          kind: 'array_search', executable: true,
+          fields: [{ name: 'arr', label: 'Sorted Array', widget: 'number_array' }, { name: 'key', label: 'Target Key', widget: 'number_slider', min: 0, max: 50, step: 1 }],
+        },
+        description: 'Binary search demo',
+      }]))
+      .mockResolvedValueOnce(Response.json(graph))
+      .mockResolvedValueOnce(Response.json(trace))
+      .mockResolvedValueOnce(new Response('<!DOCTYPE html><html></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }))
+    vi.stubGlobal('fetch', fetch)
+    const createUrlMock = vi.fn(() => 'blob:mock-html')
+    const revokeUrlMock = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', { value: createUrlMock, configurable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeUrlMock, configurable: true })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    await render()
+    await act(async () => { await useWorkspaceStore.getState().loadPreset('binary-search-lab') })
+    expect(useWorkspaceStore.getState().expandedNodeIds.has('binary_search.py')).toBe(true)
+    expect(useWorkspaceStore.getState().expandedNodeIds.has('binary_search.binary_search')).toBe(false)
+
+    await act(async () => button('Run Sandbox').click())
+    expect(container.querySelector('.playback-count')?.textContent).toBe('1 / 2')
+
+    await act(async () => button('Next step').click())
+    expect(useWorkspaceStore.getState().currentStepIndex).toBe(1)
+    expect(useWorkspaceStore.getState().expandedNodeIds.has('binary_search.binary_search')).toBe(true)
+    expect(container.querySelector('.telemetry-pill')?.textContent).toContain('128B')
+
+    await act(async () => button('Interactive HTML').click())
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe('/api/export')
   })
 })

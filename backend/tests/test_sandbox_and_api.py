@@ -425,3 +425,72 @@ def test_websocket_invalid_payload_returns_error() -> None:
         assert msg["type"] == "error"
         assert msg["code"] == "invalid_json"
 
+
+def test_analyze_multifile_and_all_languages() -> None:
+    # 1. Multi-file Python Order App (cross-file imports, calls, DB sink, impact_map)
+    order_preset = Preset.model_validate(client.get("/api/presets/order-transaction-app").json())
+    ord_resp = client.post(
+        "/api/analyze",
+        json={
+            "files": [f.model_dump() for f in order_preset.files],
+            "entry_file": order_preset.entry_file,
+            "language": "auto",
+            "abstraction_level": 2,
+        },
+    )
+    assert ord_resp.status_code == 200
+    ord_graph = ord_resp.json()
+    assert ord_graph["root_node_id"] == "api.py"
+    edge_kinds = {e["kind"] for e in ord_graph["edges"]}
+    assert {"imports", "calls", "uses_db"}.issubset(edge_kinds)
+    assert "api.py" in ord_graph["impact_map"]["db.save_order"]["upstream"]
+
+    # 2. Impact endpoint for db.save_order
+    imp_resp = client.post(
+        "/api/analyze/impact",
+        json={
+            "node_id": "db.save_order",
+            "files": [f.model_dump() for f in order_preset.files],
+            "entry_file": order_preset.entry_file,
+        },
+    )
+    assert imp_resp.status_code == 200
+    assert "api.py" in imp_resp.json()["upstream"]
+
+    # 3. Enterprise Multi-Lang (Java, COBOL, FORTRAN) + C Heap + Abstraction levels 1/2/3
+    ent_preset = Preset.model_validate(client.get("/api/presets/enterprise-multilang").json())
+    ent_resp = client.post(
+        "/api/analyze",
+        json={
+            "files": [f.model_dump() for f in ent_preset.files],
+            "entry_file": ent_preset.entry_file,
+            "language": "auto",
+            "abstraction_level": 3,
+        },
+    )
+    assert ent_resp.status_code == 200
+    ent_graph = ent_resp.json()
+    parsed_files = {n["file_path"] for n in ent_graph["nodes"]}
+    assert {"OrderService.java", "payroll.cob", "matrix.f90"}.issubset(parsed_files)
+    assert len(ent_graph["nodes"]) >= 9
+
+    c_preset = Preset.model_validate(client.get("/api/presets/c-dynamic-memory").json())
+    c_l1 = client.post(
+        "/api/analyze",
+        json={
+            "files": [f.model_dump() for f in c_preset.files],
+            "entry_file": c_preset.entry_file,
+            "abstraction_level": 1,
+        },
+    ).json()
+    c_l2 = client.post(
+        "/api/analyze",
+        json={
+            "files": [f.model_dump() for f in c_preset.files],
+            "entry_file": c_preset.entry_file,
+            "abstraction_level": 2,
+        },
+    ).json()
+    assert len(c_l2["nodes"]) > len(c_l1["nodes"])
+
+

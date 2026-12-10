@@ -19,12 +19,22 @@ try:
 except ImportError:
     pass
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from typing import Optional
 
-from contracts.schemas import HealthResponse
+from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from contracts.schemas import (
+    AnalyzeRequest,
+    CodeFile,
+    CodeGraphResponse,
+    HealthResponse,
+    ImpactEntry,
+)
 from app.routes import execute, export
 from app.sandbox.docker_executor import is_docker_available
+from app.sandbox.fallback_analyzer import build_fallback_code_graph
 
 logger = logging.getLogger("aura.gateway")
 
@@ -60,14 +70,45 @@ _mounted_routes: dict[str, bool] = {
     "export": True,
 }
 
-# Guarded import for Eshan's analyzer router
+# Guarded import for Eshan's analyzer router (with deterministic fallback until merged)
 try:
     from app.routes import analyze  # type: ignore
 
     app.include_router(analyze.router)
     _mounted_routes["analyze"] = True
 except ImportError as exc:
-    logger.info("Optional router app.routes.analyze not present yet: %s", exc)
+    logger.info("Optional router app.routes.analyze not present yet (%s); mounting Tree-sitter/NetworkX fallback analyzer", exc)
+
+    class _FallbackImpactRequest(BaseModel):
+        node_id: str
+        files: list[CodeFile] = []
+        entry_file: Optional[str] = None
+        language: str = "auto"
+        graph: Optional[CodeGraphResponse] = None
+
+    _fallback_analyze_router = APIRouter(tags=["analyze-fallback"])
+
+    @_fallback_analyze_router.post("/api/analyze", response_model=CodeGraphResponse)
+    def api_analyze_fallback(request: AnalyzeRequest) -> CodeGraphResponse:
+        return build_fallback_code_graph(request)
+
+    @_fallback_analyze_router.post("/api/analyze/impact", response_model=ImpactEntry)
+    def api_analyze_impact_fallback(request: _FallbackImpactRequest) -> ImpactEntry:
+        graph = request.graph or build_fallback_code_graph(
+            AnalyzeRequest(
+                files=request.files,
+                entry_file=request.entry_file,
+                language=request.language,
+                abstraction_level=3,
+            )
+        )
+        entry = graph.impact_map.get(request.node_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail=f"Node '{request.node_id}' not found")
+        return entry
+
+    app.include_router(_fallback_analyze_router)
+    _mounted_routes["analyze"] = True
 
 # Guarded import for Shashank's Gemini Smart AI router
 try:

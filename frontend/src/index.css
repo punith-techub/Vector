@@ -121,12 +121,27 @@ button:not(:disabled):hover, .export-menu summary:hover { border-color: #4d617a;
 .skill-node { position: relative; display: flex; gap: 5px; align-items: start; width: 210px; height: 78px; padding: 10px; border: 1px solid #3b4a62; background: var(--panel); border-radius: 6px; color: var(--text); }
 .react-flow__node.selected .skill-node { border-color: var(--execution); }
 .bottleneck-node .skill-node { border-color: var(--warning); }
+.active-step-node .skill-node { border-color: var(--execution); box-shadow: 0 0 0 1px var(--execution), 0 0 16px rgba(34, 211, 238, 0.25); }
 .node-label { display: grid; gap: 6px; text-align: left; min-width: 0; flex: 1; padding: 2px; }
 .node-kind { display: flex; gap: 4px; align-items: center; color: var(--muted); font: 11px var(--mono); }
 .node-label strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .node-complexity { font: 11px var(--mono); color: var(--muted); }
 .node-expand { position: absolute; right: 9px; bottom: 8px; }
 .flow-pulse { pointer-events: none; filter: drop-shadow(0 0 3px var(--execution)); }
+.telemetry-pill, .delta-pill { padding: 3px 8px; border-radius: 999px; font: 11px var(--mono); white-space: nowrap; border: 1px solid var(--line); background: var(--canvas); color: var(--execution); }
+.delta-pill { color: var(--warning); }
+.input-lab-body { padding: 0 16px 12px; display: grid; gap: 10px; }
+.input-lab-body > p, .input-lab-body > form { padding: 0; }
+.input-note { margin: 0; color: var(--muted); font-size: 12px; }
+.input-fields { display: grid; gap: 10px; }
+.schema-field { display: grid; gap: 6px; margin-bottom: 0; font-size: 12px; }
+.schema-label { color: var(--muted); font-size: 12px; }
+.schema-input, .inline-add input { background: var(--canvas); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px; font: 12px var(--mono); }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--canvas); font: 11px var(--mono); }
+.chip button { display: inline-flex; color: var(--muted); padding: 1px; }
+.chip button:hover { color: var(--error); }
+.inline-add, .input-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
 @media (max-width: 950px) {
   .topbar { padding-inline: 14px; gap: 14px; }

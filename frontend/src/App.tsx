@@ -8,7 +8,7 @@ import { useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
 import { InputTweakerPanel } from './components/controls/InputTweakerPanel'
 import { PlaybackBar } from './components/controls/PlaybackBar'
-import { exportGraph } from './utils/exportGraph'
+import { exportGraph, exportReport } from './utils/exportGraph'
 
 const modules = import.meta.glob<Record<string, unknown>>('./components/{editor,ai,hardware}/*.tsx', { eager: true })
 const tabs = [
@@ -66,6 +66,7 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [exporting, setExporting] = useState(false)
   const viewport = useRef<HTMLDivElement>(null)
+  const exportMenu = useRef<HTMLDetailsElement>(null)
   const tabButtons = useRef<Array<HTMLButtonElement | null>>([])
   const panelId = useId()
 
@@ -103,12 +104,19 @@ export default function App() {
     tabButtons.current[next]?.focus()
   }
 
-  async function download(format: 'svg' | 'png') {
-    if (!viewport.current || exporting) return
+  async function download(format: 'svg' | 'png' | 'html' | 'json') {
+    if (exporting) return
+    if (exportMenu.current) exportMenu.current.open = false
     setExporting(true)
     useWorkspaceStore.setState({ error: null })
     try {
-      await exportGraph(viewport.current, format)
+      if (format === 'svg' || format === 'png') {
+        if (!viewport.current) return
+        await exportGraph(viewport.current, format)
+      } else {
+        if (!graph) return
+        await exportReport(format, graph, trace, files, preset?.title)
+      }
     } catch {
       useWorkspaceStore.setState({ error: 'Graph export failed.' })
     } finally {
@@ -139,12 +147,13 @@ export default function App() {
             title={edited ? 'Execution for edited code is unavailable pending sandbox isolation' :
               canRun ? 'Run the selected preset' : 'Requires a connected Python or C preset'}
             onClick={() => void run()}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>
-          {hasGraph ? <details className="export-menu">
+          {hasGraph ? <details className="export-menu" ref={exportMenu}>
             <summary className="button"><Download size={15} /> Export <ChevronDown size={13} /></summary>
             <div className="export-options">
               <button disabled={exporting} onClick={() => void download('svg')}>Download SVG</button>
               <button disabled={exporting} onClick={() => void download('png')}>Download PNG</button>
-              <button disabled title="Awaiting the backend export contract">Interactive HTML</button>
+              <button disabled={exporting} onClick={() => void download('html')}>Interactive HTML</button>
+              <button disabled={exporting} onClick={() => void download('json')}>Download JSON</button>
             </div>
           </details> : <button className="button" title="Load a graph to export" disabled><Download size={15} /> Export</button>}
         </div>
