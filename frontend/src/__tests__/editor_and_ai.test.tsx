@@ -1,0 +1,514 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  BottleneckReport,
+  CodeFile,
+  CodeGraphResponse,
+  ExecutionTraceResponse,
+  GraphNode,
+  TraceStep,
+} from '../../../contracts/types'
+
+// ---------------------------------------------------------------------------
+// Monaco mock: a fake editor exposing spies for the sync assertions.
+// ---------------------------------------------------------------------------
+const monaco = vi.hoisted(() => {
+  type Listener = (event: { source: string; position: { lineNumber: number } }) => void
+  const state = {
+    collections: [] as Array<{ set: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }>,
+    cursorListener: null as Listener | null,
+    blurListener: null as null | (() => void),
+    editor: null as null | Record<string, ReturnType<typeof vi.fn>>,
+    reset() {
+      state.collections = []
+      state.cursorListener = null
+      state.blurListener = null
+      state.editor = {
+        onDidBlurEditorWidget: vi.fn((listener: () => void) => {
+          state.blurListener = listener
+          return { dispose() {} }
+        }),
+        revealLineInCenter: vi.fn(),
+        revealLineInCenterIfOutsideViewport: vi.fn(),
+        setSelection: vi.fn(),
+        focus: vi.fn(),
+        createDecorationsCollection: vi.fn(() => {
+          const collection = { set: vi.fn(), clear: vi.fn() }
+          state.collections.push(collection)
+          return collection
+        }),
+        onDidChangeCursorPosition: vi.fn((listener: Listener) => {
+          state.cursorListener = listener
+          return { dispose() {} }
+        }),
+      }
+    },
+  }
+  return state
+})
+
+vi.mock('@monaco-editor/react', async () => {
+  const { createElement, useEffect } = await import('react')
+  function Editor(props: { value?: string; onMount?: (editor: unknown, m: unknown) => void; onChange?: (v: string) => void }) {
+    useEffect(() => { props.onMount?.(monaco.editor, {}) }, [])
+    return createElement('textarea', {
+      'data-testid': 'monaco', value: props.value ?? '',
+      onChange: (event: { target: { value: string } }) => props.onChange?.(event.target.value),
+    })
+  }
+  function DiffEditor(props: { original?: string; modified?: string }) {
+    return createElement('div', { 'data-testid': 'monaco-diff', 'data-original': props.original, 'data-modified': props.modified })
+  }
+  return { default: Editor, Editor, DiffEditor }
+})
+
+import { CodeEditorPanel, flushPendingEdits } from '../components/editor/CodeEditorPanel'
+import { findNarrowestNode, normalizePath, spliceLines } from '../components/editor/editorSync'
+import { AIChatPanel } from '../components/ai/AIChatPanel'
+import { BottleneckPanel } from '../components/ai/BottleneckPanel'
+import { useAiSession } from '../components/ai/aiSessionStore'
+import { useWorkspaceStore } from '../store/useWorkspaceStore'
+
+// ---------------------------------------------------------------------------
+// Fixtures (mirrors the 4-file Order App shape produced by the analyzer)
+// ---------------------------------------------------------------------------
+const lines = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => prefix + ' line ' + (i + 1)).join('\n')
+const files: CodeFile[] = [
+  { path: 'api.py', content: lines(25, '# api'), language: 'python' },
+  { path: 'pricing.py', content: lines(21, '# pricing'), language: 'python' },
+]
+const node = (id: string, kind: GraphNode['kind'], file_path: string, start_line: number, end_line: number, parent_id?: string): GraphNode =>
+  ({ id, label: id.split('.').pop() ?? id, kind, file_path, start_line, end_line, parent_id, complexity: 1, summary: '', code_snippet: '' })
+const nodes: GraphNode[] = [
+  node('api.py', 'module', 'api.py', 1, 25),
+  node('api.handle_create_order', 'function', 'api.py', 6, 17, 'api.py'),
+  node('api.py:L8:branch', 'branch', 'api.py', 8, 9, 'api.handle_create_order'),
+  node('pricing.py', 'module', 'pricing.py', 1, 21, 'api.py'),
+  node('pricing.compute_order_total', 'function', 'pricing.py', 8, 21, 'pricing.py'),
+]
+const graph: CodeGraphResponse = {
+  project_id: 'order-app', language: 'python', root_node_id: 'api.py', nodes,
+  edges: [{ id: 'e1', source: 'api.handle_create_order', target: 'pricing.compute_order_total', kind: 'calls' }],
+  groups: [],
+  impact_map: {
+    'pricing.compute_order_total': { upstream: ['api.handle_create_order', 'api.py'], downstream: [] },
+    'api.handle_create_order': { upstream: ['api.py'], downstream: ['pricing.compute_order_total'] },
+  },
+  warnings: [],
+}
+const fnNode = nodes[1] as GraphNode
+const pricingFn = nodes[4] as GraphNode
+
+function step(index: number, file_path: string, line: number): TraceStep {
+  return {
+    step_index: index, node_id: 'api.handle_create_order', file_path, line, event: 'line', operation_label: 'op ' + index,
+    ram: { stack_frames: [], heap_blocks: [], current_bytes: 100 * index, peak_bytes: 100 * index, fragmentation_pct: 0 },
+    cpu: { pc_line: line, cycle_count: index, stage: 'EXECUTE', instruction: 'NOP', registers: {}, flags: { ZF: false, LT: false, GT: false }, line_time_us: 1 },
+  }
+}
+const report = (file_path: string, line: number, severity: BottleneckReport['severity'], node_id: string, avg = 10): BottleneckReport =>
+  ({ node_id, file_path, line, severity, reason: 'Executed 3 times', avg_time_us: avg, peak_alloc_bytes: 0 })
+function trace(bottlenecks: BottleneckReport[], stepCount = 3): ExecutionTraceResponse {
+  return {
+    status: 'ok', stdout: '', stderr: '', duration_ms: 5, sandbox_mode: 'local_isolated',
+    steps: Array.from({ length: stepCount }, (_, i) => step(i, 'api.py', 6 + i)), bottlenecks,
+  }
+}
+
+// ---------------------------------------------------------------------------
+let container: HTMLDivElement
+let root: Root
+
+async function render(element: React.ReactElement) {
+  await act(async () => { root.render(element) })
+}
+const byTestId = (id: string) => [...container.querySelectorAll('[data-testid="' + id + '"]')] as HTMLElement[]
+function buttonByText(text: string) {
+  const found = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(text))
+  if (!found) throw new Error('Missing button: ' + text)
+  return found
+}
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+beforeEach(() => {
+  Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+  monaco.reset()
+  useAiSession.setState(useAiSession.getInitialState(), true)
+  useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true)
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
+})
+
+function editorProps(overrides: Partial<Parameters<typeof CodeEditorPanel>[0]> = {}) {
+  return {
+    files, activeFile: 'api.py', selectedNode: null, activeStep: null, graph,
+    onChangeFile: vi.fn(), onEditCode: vi.fn(), onCursorSelectNode: vi.fn(), onRunSandbox: vi.fn(),
+    ...overrides,
+  }
+}
+
+// ---------------------------------------------------------------------------
+describe('editorSync helpers', () => {
+  it('finds the narrowest node exactly like resolve_node_for_line', () => {
+    expect(findNarrowestNode(nodes, 'api.py', 8)?.id).toBe('api.py:L8:branch')
+    expect(findNarrowestNode(nodes, 'api.py', 12)?.id).toBe('api.handle_create_order')
+    expect(findNarrowestNode(nodes, 'api.py', 2)?.id).toBe('api.py')
+    expect(findNarrowestNode(nodes, './api.py', 12)?.id).toBe('api.handle_create_order')
+    expect(findNarrowestNode(nodes, 'api.py', 99)).toBeNull()
+    expect(findNarrowestNode(nodes, 'missing.py', 1)).toBeNull()
+    expect(normalizePath('.\\src\\db.py')).toBe('src/db.py')
+  })
+
+  it('splices replacement code into a 1-based inclusive line range', () => {
+    expect(spliceLines('a\nb\nc\nd', 2, 3, 'X\nY\nZ\n')).toBe('a\nX\nY\nZ\nd')
+  })
+})
+
+describe('CodeEditorPanel bidirectional sync', () => {
+  it('Node -> Code: reveals the exact start_line and highlights the node range', async () => {
+    await render(<CodeEditorPanel {...editorProps({ selectedNode: fnNode })} />)
+    expect(monaco.editor?.revealLineInCenter).toHaveBeenCalledWith(6)
+    const nodeDecorations = monaco.collections[0]
+    expect(nodeDecorations?.set).toHaveBeenCalledWith([expect.objectContaining({
+      range: expect.objectContaining({ startLineNumber: 6, endLineNumber: 17 }),
+      options: expect.objectContaining({ isWholeLine: true, className: 'vx-node-range' }),
+    })])
+  })
+
+  it('Node -> Code: switches to the node file tab when the node lives in another file', async () => {
+    const props = editorProps({ selectedNode: pricingFn })
+    await render(<CodeEditorPanel {...props} />)
+    expect(props.onChangeFile).toHaveBeenCalledWith('pricing.py')
+    expect(monaco.editor?.revealLineInCenter).not.toHaveBeenCalled()
+  })
+
+  it('Code -> Node: a user cursor move inside function lines emits onCursorSelectNode(fn.id)', async () => {
+    const onCursorSelectNode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onCursorSelectNode })} />)
+    await act(async () => monaco.cursorListener?.({ source: 'mouse', position: { lineNumber: 12 } }))
+    expect(onCursorSelectNode).toHaveBeenCalledWith('api.handle_create_order')
+    await act(async () => monaco.cursorListener?.({ source: 'keyboard', position: { lineNumber: 8 } }))
+    expect(onCursorSelectNode).toHaveBeenLastCalledWith('api.py:L8:branch')
+    onCursorSelectNode.mockClear()
+    await act(async () => monaco.cursorListener?.({ source: 'api', position: { lineNumber: 12 } }))
+    expect(onCursorSelectNode).not.toHaveBeenCalled() // programmatic moves never feed back
+  })
+
+  it('does not re-emit the node that is already selected', async () => {
+    const props = editorProps({ selectedNode: fnNode })
+    await render(<CodeEditorPanel {...props} />)
+    await act(async () => monaco.cursorListener?.({ source: 'mouse', position: { lineNumber: 12 } }))
+    expect(props.onCursorSelectNode).not.toHaveBeenCalled()
+  })
+
+  it('Playback: decorates the active step line with the amber execution marker', async () => {
+    await render(<CodeEditorPanel {...editorProps({ activeStep: step(4, 'api.py', 9) })} />)
+    const execDecorations = monaco.collections[1]
+    expect(execDecorations?.set).toHaveBeenCalledWith([expect.objectContaining({
+      range: expect.objectContaining({ startLineNumber: 9, endLineNumber: 9 }),
+      options: expect.objectContaining({ className: 'vx-exec-line', glyphMarginClassName: 'vx-exec-glyph' }),
+    })])
+    expect(monaco.editor?.revealLineInCenterIfOutsideViewport).toHaveBeenCalledWith(9)
+  })
+
+  it('propagates edits (debounced), marks the tab dirty and shows them in the diff modal', async () => {
+    const props = editorProps({ editDebounceMs: 0 })
+    await render(<CodeEditorPanel {...props} />)
+    const textarea = byTestId('monaco')[0] as HTMLTextAreaElement
+    const edited = files[0]!.content.replace('# api line 7', 'total = qty * 2')
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(textarea, edited)
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await flush()
+    expect(props.onEditCode).toHaveBeenCalledWith('api.py', edited)
+    expect(container.querySelector('[aria-label="edited"]')).not.toBeNull()
+
+    await act(async () => buttonByText('Diff').click())
+    const diff = byTestId('monaco-diff')[0]
+    expect(diff?.getAttribute('data-original')).toBe(files[0]!.content)
+    expect(diff?.getAttribute('data-modified')).toBe(edited)
+  })
+
+  it('opts the editor out of React Flow hotkeys (Space/Backspace must reach Monaco)', async () => {
+    await render(<CodeEditorPanel {...editorProps()} />)
+    const panel = byTestId('code-editor-panel')[0]
+    expect(panel?.classList.contains('nokey')).toBe(true)
+    // React Flow's isInputDOMNode() treats anything inside `.nokey` as a text input.
+    expect(byTestId('monaco')[0]?.closest('.nokey')).toBe(panel)
+  })
+
+  it('Test Edit in Sandbox calls onRunSandbox', async () => {
+    const props = editorProps()
+    await render(<CodeEditorPanel {...props} />)
+    await act(async () => buttonByText('Test Edit in Sandbox').click())
+    expect(props.onRunSandbox).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Integration contract with Jeevan's workspace (debounces, flushing, presets, loops)
+// ---------------------------------------------------------------------------
+async function typeInto(content: string) {
+  const textarea = byTestId('monaco')[0] as HTMLTextAreaElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(textarea, content)
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+const editedApi = files[0]!.content.replace('# api line 7', 'total = qty * 2')
+
+describe('CodeEditorPanel ↔ workspace integration', () => {
+  it('flushes a pending draft when the editor loses focus (e.g. top-bar Run Sandbox click)', async () => {
+    const onEditCode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onEditCode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    expect(onEditCode).not.toHaveBeenCalled()
+    await act(async () => monaco.blurListener?.())
+    expect(onEditCode).toHaveBeenCalledExactlyOnceWith('api.py', editedApi)
+  })
+
+  it('flushPendingEdits() pushes drafts synchronously so Run never executes stale source', async () => {
+    const onEditCode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onEditCode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    let flushed = 0
+    await act(async () => { flushed = flushPendingEdits() })
+    expect(flushed).toBe(1)
+    expect(onEditCode).toHaveBeenCalledExactlyOnceWith('api.py', editedApi)
+    expect(flushPendingEdits()).toBe(0) // nothing left: no duplicate emit
+  })
+
+  it('flushes instead of dropping a pending draft when the panel unmounts (Inspector tab switch)', async () => {
+    const onEditCode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onEditCode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    await act(async () => root.render(<div />))
+    expect(onEditCode).toHaveBeenCalledExactlyOnceWith('api.py', editedApi)
+  })
+
+  it('never applies an old draft to a new workspace after a preset switch', async () => {
+    const onEditCode = vi.fn()
+    const props = editorProps({ onEditCode, editDebounceMs: 30 })
+    await render(<CodeEditorPanel {...props} />)
+    await typeInto(editedApi)
+    const nextPreset: CodeFile[] = [{ path: 'api.py', content: '# a different preset\nprint(1)', language: 'python' }]
+    await render(<CodeEditorPanel {...props} files={nextPreset} activeFile="api.py" />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 90)) }) // well past the 30 ms debounce
+    expect(onEditCode).not.toHaveBeenCalled()
+    expect((byTestId('monaco')[0] as HTMLTextAreaElement).value).toBe(nextPreset[0]!.content)
+  })
+
+  it('checks the live store at flush time, so a preset switch that has not re-rendered yet is still safe', async () => {
+    const onEditCode = vi.fn()
+    useWorkspaceStore.setState({ files })
+    await render(<CodeEditorPanel {...editorProps({ onEditCode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    // The store already holds the next preset, but React has not re-rendered the panel yet.
+    useWorkspaceStore.setState({ files: [{ path: 'api.py', content: 'x = 1', language: 'python' }] })
+    expect(flushPendingEdits()).toBe(0)
+    expect(onEditCode).not.toHaveBeenCalled()
+  })
+
+  it('uses a short edit debounce by default (workspace analysis debounces separately)', async () => {
+    const onEditCode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onEditCode })} />)
+    await typeInto(editedApi)
+    await act(async () => { await new Promise((r) => setTimeout(r, 200)) })
+    expect(onEditCode).toHaveBeenCalledExactlyOnceWith('api.py', editedApi)
+  })
+
+  it('keeps the true originals for the diff across a remount (Inspector tab switch after editing)', async () => {
+    await render(<CodeEditorPanel {...editorProps()} />)
+    await act(async () => root.render(<div />)) // tab switch unmounts the editor
+    const editedFiles = files.map((f) => (f.path === 'api.py' ? { ...f, content: editedApi } : f))
+    await render(<CodeEditorPanel {...editorProps({ files: editedFiles })} />)
+    expect(container.querySelector('[aria-label="edited"]')).not.toBeNull()
+    await act(async () => buttonByText('Diff').click())
+    const diff = byTestId('monaco-diff')[0]
+    expect(diff?.getAttribute('data-original')).toBe(files[0]!.content)
+    expect(diff?.getAttribute('data-modified')).toBe(editedApi)
+  })
+
+  it('does not select nodes from a stale graph while an edit is pending', async () => {
+    const onCursorSelectNode = vi.fn()
+    await render(<CodeEditorPanel {...editorProps({ onCursorSelectNode, editDebounceMs: 10_000 })} />)
+    await typeInto(editedApi)
+    await act(async () => monaco.cursorListener?.({ source: 'keyboard', position: { lineNumber: 12 } }))
+    expect(onCursorSelectNode).not.toHaveBeenCalled()
+  })
+
+  it('does not select nodes while the workspace is re-analyzing', async () => {
+    const onCursorSelectNode = vi.fn()
+    useWorkspaceStore.setState({ analyzing: true } as never)
+    await render(<CodeEditorPanel {...editorProps({ onCursorSelectNode })} />)
+    await act(async () => monaco.cursorListener?.({ source: 'mouse', position: { lineNumber: 12 } }))
+    expect(onCursorSelectNode).not.toHaveBeenCalled()
+  })
+
+  it('Code → Node → Code does not bounce: a node selected from the editor is highlighted without scrolling', async () => {
+    const onCursorSelectNode = vi.fn()
+    const props = editorProps({ onCursorSelectNode })
+    await render(<CodeEditorPanel {...props} />)
+    await act(async () => monaco.cursorListener?.({ source: 'mouse', position: { lineNumber: 12 } }))
+    expect(onCursorSelectNode).toHaveBeenCalledExactlyOnceWith('api.handle_create_order')
+    // The workspace echoes the selection back as selectedNode.
+    await render(<CodeEditorPanel {...props} selectedNode={fnNode} />)
+    expect(monaco.editor?.revealLineInCenter).not.toHaveBeenCalled()
+    expect(monaco.collections[0]?.set).toHaveBeenCalled() // still highlighted
+    expect(onCursorSelectNode).toHaveBeenCalledTimes(1) // and no re-emit
+    // A selection from elsewhere (Skill Tree, chat citation) still reveals its code.
+    await render(<CodeEditorPanel {...props} selectedNode={nodes[2] as GraphNode} />)
+    expect(monaco.editor?.revealLineInCenter).toHaveBeenCalledWith(8)
+  })
+})
+
+describe('AIChatPanel', () => {
+  const answer = {
+    answer: 'Orders start in `handle_create_order` [api.py:12] and totals come from [pricing.py:8].',
+    citations: [{ file_path: 'pricing.py', line: 8, node_id: 'pricing.compute_order_total' }],
+    ai_mode: 'deterministic_fallback',
+  }
+
+  it('sends a prompt chip and shows grounded, clickable citations with the fallback badge', async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse(answer))
+    vi.stubGlobal('fetch', fetch)
+    const onJumpToNode = vi.fn()
+    await render(<AIChatPanel graph={graph} trace={null} selectedNodeId="api.handle_create_order"
+      onJumpToNode={onJumpToNode} onApplySuggestedCode={vi.fn()} />)
+
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    await flush()
+
+    const [url, init] = fetch.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/ai/chat')
+    const body = JSON.parse(String(init.body))
+    expect(body).toMatchObject({ question: 'Explain customer-transaction flow', selected_node_id: 'api.handle_create_order' })
+    expect(body).not.toHaveProperty('trace')
+    expect(byTestId('ai-mode-badge').map((b) => b.textContent)).toContain('Offline fallback')
+
+    await act(async () => byTestId('citation-pill')[0]?.click())
+    expect(onJumpToNode).toHaveBeenLastCalledWith('pricing.compute_order_total')
+    await act(async () => buttonByText('api.py:12').click()) // inline reference resolved via the graph
+    expect(onJumpToNode).toHaveBeenLastCalledWith('api.handle_create_order')
+  })
+
+  it('shows the impact summary for the selected node with clickable dependents', async () => {
+    const onJumpToNode = vi.fn()
+    await render(<AIChatPanel graph={graph} trace={null} selectedNodeId="pricing.compute_order_total"
+      onJumpToNode={onJumpToNode} onApplySuggestedCode={vi.fn()} />)
+    expect(byTestId('impact-upstream-count')[0]?.textContent).toBe('2')
+    expect(byTestId('impact-downstream-count')[0]?.textContent).toBe('0')
+    await act(async () => buttonByText('handle_create_order').click())
+    expect(onJumpToNode).toHaveBeenCalledWith('api.handle_create_order')
+  })
+
+  it('applies a suggested code block to the node it was asked about', async () => {
+    useWorkspaceStore.setState({ files })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      answer: 'Use a dict lookup:\n```python\ndef compute_order_total():\n    return 1\n```',
+      citations: [{ file_path: 'pricing.py', line: 8, node_id: 'pricing.compute_order_total' }],
+      ai_mode: 'gemini',
+    })))
+    const onApply = vi.fn()
+    await render(<AIChatPanel graph={graph} trace={null} selectedNodeId="pricing.compute_order_total"
+      onJumpToNode={vi.fn()} onApplySuggestedCode={onApply} />)
+    await act(async () => buttonByText('Why is this line slow').click())
+    await flush()
+    expect(byTestId('ai-mode-badge').map((b) => b.textContent)).toContain('Gemini')
+    await act(async () => buttonByText('Apply to').click())
+    const expected = spliceLines(files[1]!.content, 8, 21, 'def compute_order_total():\n    return 1')
+    expect(onApply).toHaveBeenCalledWith('pricing.py', expected)
+  })
+
+  it('reports backend errors instead of failing silently', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 503 })))
+    await render(<AIChatPanel graph={graph} trace={null} selectedNodeId={null} onJumpToNode={vi.fn()} onApplySuggestedCode={vi.fn()} />)
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    await flush()
+    expect(container.querySelector('[data-role="error"]')?.textContent).toContain('offline')
+  })
+
+  it('keeps the conversation when the panel remounts (inspector tab switch)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(answer)))
+    const element = <AIChatPanel graph={graph} trace={null} selectedNodeId={null} onJumpToNode={vi.fn()} onApplySuggestedCode={vi.fn()} />
+    await render(element)
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    await flush()
+    await act(async () => root.render(<div />))
+    await render(element)
+    expect(container.querySelectorAll('[data-role="assistant"]').length).toBe(1)
+  })
+
+  it('renders a ready state without a graph', async () => {
+    await render(<AIChatPanel graph={null} trace={null} selectedNodeId={null} onJumpToNode={vi.fn()} onApplySuggestedCode={vi.fn()} />)
+    expect(container.textContent).toContain('Load a preset')
+  })
+})
+
+describe('BottleneckPanel', () => {
+  const current = trace([
+    report('api.py', 9, 'low', 'api.py:L8:branch', 5),
+    report('pricing.py', 10, 'high', 'pricing.compute_order_total', 400),
+    report('api.py', 12, 'medium', 'api.handle_create_order', 50),
+  ], 3)
+  const baseline = trace([
+    report('pricing.py', 10, 'high', 'pricing.compute_order_total', 900),
+    report('api.py', 20, 'high', 'api.py', 300),
+  ], 5)
+
+  it('ranks rows by severity and jumps to the node on click', async () => {
+    const onJumpToNode = vi.fn()
+    await render(<BottleneckPanel bottlenecks={current.bottlenecks} baselineTrace={null} currentTrace={current} onJumpToNode={onJumpToNode} />)
+    const rows = byTestId('bottleneck-row')
+    expect(rows.map((r) => r.textContent?.match(/(high|medium|low)/)?.[1])).toEqual(['high', 'medium', 'low'])
+    await act(async () => rows[0]?.click())
+    expect(onJumpToNode).toHaveBeenCalledWith('pricing.compute_order_total')
+  })
+
+  it('compares baseline vs current per line and lists resolved hotspots', async () => {
+    await render(<BottleneckPanel bottlenecks={current.bottlenecks} baselineTrace={baseline} currentTrace={current} onJumpToNode={vi.fn()} />)
+    const rows = byTestId('bottleneck-row')
+    expect(rows[0]?.textContent).toContain('was 900 µs')
+    expect(rows[1]?.textContent).toContain('new since baseline')
+    expect(container.textContent).toContain('Resolved since baseline')
+    expect(container.textContent).toContain('api.py:20')
+    expect(container.querySelector('[aria-label="Runtime and memory delta"]')?.textContent).toContain('5 → 3')
+  })
+
+  it('fetches AI advice and lets advice rows jump to nodes', async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({
+      summary: '1 finding',
+      items: [{ node_id: 'pricing.compute_order_total', file_path: 'pricing.py', line: 10, severity: 'high',
+        title: 'Quadratic nested loop', explanation: 'Nested scan.', suggestion: 'Use a set.' }],
+      citations: [], ai_mode: 'deterministic_fallback',
+    }))
+    vi.stubGlobal('fetch', fetch)
+    const onJumpToNode = vi.fn()
+    await render(<BottleneckPanel bottlenecks={current.bottlenecks} baselineTrace={null} currentTrace={current} onJumpToNode={onJumpToNode} />)
+    await act(async () => buttonByText('Explain with AI').click())
+    await flush()
+    expect(fetch.mock.calls[0]?.[0]).toBe('/api/ai/bottlenecks')
+    expect(container.textContent).toContain('Fix: Use a set.')
+    await act(async () => byTestId('advice-row')[0]?.click())
+    expect(onJumpToNode).toHaveBeenCalledWith('pricing.compute_order_total')
+  })
+
+  it('asks for a run when there is no trace', async () => {
+    await render(<BottleneckPanel bottlenecks={[]} baselineTrace={null} currentTrace={null} onJumpToNode={vi.fn()} />)
+    expect(container.textContent).toContain('Run the sandbox')
+  })
+})
