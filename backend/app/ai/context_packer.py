@@ -60,6 +60,7 @@ _STOP_WORDS = {
     "break", "breaks", "depend", "depends", "slow", "using", "high", "ram", "memory", "flow",
     "workflow", "use", "uses", "who", "calls", "call", "if", "is", "it", "my", "me", "of",
     "on", "in", "to", "a", "an", "or", "be", "do", "i", "you", "we", "our", "your",
+    "program", "programs", "dependency", "dependencies", "rely", "relies",
 }
 
 # Progressive budgets: (max_nodes, snippet_nodes, snippet_lines, summary_chars, max_edges, impact_ids)

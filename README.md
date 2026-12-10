@@ -215,5 +215,5 @@ npm run build
 
 ## 8. Git Branch Topology on `main`
 
-- **`main`** — Local integration of `Punith` + `Shashank` (`4f6002f`) + `Jeevan` (`1eccab5`) + fail-closed Docker sandbox hardening and editor/workspace synchronization.
-- **`Eshan`** — Tracked on `origin/Eshan` (ready for drop-in merge via guarded `analyze.py` and `HardwareVizPanel.tsx` boundaries).
+- **`main`** — Local integration of `Punith` + `Shashank` (`4f6002f`) + `Eshan` (`e9c15c2`: multi-language AST/tree-sitter/regex analyzers, NetworkX graph/impact engine, `/api/analyze` routes, and RAM/CPU Pipeline/Memory Timeline hardware UI) + `Jeevan` (`27d27b6`: workspace commands, `ExportMenu` + CSP HTML report, and source jump) + fail-closed Docker sandbox hardening and cross-module integration fixes.
+- **`origin/main`** — Untouched upstream base (`main` changes are strictly local for testing).

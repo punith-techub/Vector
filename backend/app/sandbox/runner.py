@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
 import os
 from typing import Any, AsyncIterator, Optional, Sequence
 
@@ -257,9 +258,9 @@ def _try_eshan_analyzer(request: ExecuteRequest) -> Optional[list[GraphNode]]:
             language=request.language,
             abstraction_level=3,
         )
-        for fn_name in ("analyze_code", "analyze", "run_analyze"):
+        for fn_name in ("api_analyze", "analyze_code", "analyze", "run_analyze"):
             fn = getattr(analyze_route, fn_name, None)
-            if callable(fn) and not asyncio.iscoroutinefunction(fn):
+            if callable(fn) and not inspect.iscoroutinefunction(fn):
                 res = fn(req_obj)
                 if isinstance(res, CodeGraphResponse):
                     return res.nodes

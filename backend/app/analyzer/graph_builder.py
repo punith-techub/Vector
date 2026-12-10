@@ -34,10 +34,6 @@ def _filter_by_abstraction(
         return nodes, edges
 
     allowed = _LEVEL_1_KINDS if level == 1 else _LEVEL_2_KINDS
-    # For single-file level 1, also keep top-level functions so the tree isn't just 1 node.
-    module_count = sum(1 for n in nodes if n.kind == "module")
-    if level == 1 and module_count <= 1:
-        allowed = {"module", "class", "function", "external"}
 
     kept_ids = {n.id for n in nodes if n.kind in allowed or n.id == root_id}
     by_id = {n.id: n for n in nodes}

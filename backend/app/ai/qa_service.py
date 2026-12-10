@@ -211,7 +211,9 @@ def _impact_answer(
         downstream = [index[t] for _, t in _out_edges(graph).get(target.id, []) if t in index]
 
     def describe(nodes: list[GraphNode]) -> str:
-        key = [n for n in nodes if n.kind in ("function", "class", "module", "external")] or nodes
+        priority = {"external": 0, "module": 1, "function": 2, "class": 3}
+        key = [n for n in nodes if n.kind in priority] or nodes
+        key = sorted(key, key=lambda n: (priority.get(n.kind, 9), n.start_line, n.id))
         shown = ", ".join(f"{_name(n)} [{n.file_path}:{n.start_line}]" for n in key[:6])
         more = f" (+{len(nodes) - min(len(key), 6)} more)" if len(nodes) > min(len(key), 6) else ""
         return shown + more

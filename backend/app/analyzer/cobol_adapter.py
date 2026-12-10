@@ -259,6 +259,7 @@ class CobolAdapter(BaseLanguageAdapter):
                         code_snippet=stripped,
                     )
                 )
+                add_edge(parent_id, cid, "data_flow", f"CALL {callee}")
                 add_edge(cid, ext_id, "calls", f"CALL {callee}")
                 parsed.pending_calls.append(PendingCall(cid, callee, parent_id))
                 continue

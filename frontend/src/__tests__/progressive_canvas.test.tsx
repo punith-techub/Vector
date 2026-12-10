@@ -31,8 +31,9 @@ it('navigates real hierarchy and preserves layout during ordinary execution tick
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
+  const openSource = vi.fn((key: string) => store().selectNode(key))
   try {
-    await act(async () => root.render(<SkillTreeCanvas viewport={createRef()} onRetry={() => {}} />))
+    await act(async () => root.render(<SkillTreeCanvas viewport={createRef()} onRetry={() => {}} onOpenSource={openSource} />))
     const node = (key: string) => container.querySelector('.react-flow__node[data-id="' + key + '"]')
     const button = (label: string) => [...container.querySelectorAll('button')].find((target) =>
       target.getAttribute('aria-label') === label || target.textContent === label)
@@ -41,7 +42,10 @@ it('navigates real hierarchy and preserves layout during ordinary execution tick
     await act(async () => button('Expand Checkout Controller')?.click())
     expect(node(id(5))).not.toBeNull()
     expect(button('Collapse Checkout Controller')?.textContent).toContain('4')
-    await act(async () => store().selectNode(id(5)))
+    const labelControl = node(id(5))?.querySelector<HTMLButtonElement>('.node-label')
+    expect(labelControl).toBeDefined()
+    await act(async () => labelControl?.click())
+    expect(openSource).toHaveBeenCalledExactlyOnceWith(id(5))
     expect(container.querySelector('[aria-current="location"]')?.textContent).toBe('validateCart')
     await act(async () => button('Parent')?.click())
     expect(store().selectedNodeId).toBe(id(1))

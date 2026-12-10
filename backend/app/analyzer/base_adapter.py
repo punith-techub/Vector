@@ -79,7 +79,6 @@ def is_db_sink_name(name: str) -> bool:
             "sqlite",
             "execute",
             "query",
-            "save_order",
             "insert",
             "select",
             "update",

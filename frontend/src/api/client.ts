@@ -184,7 +184,12 @@ async function request(path: string, options: Request = {}): Promise<unknown> {
         !/^attachment\b/i.test(response.headers.get('content-disposition') ?? '')) {
         throw new ApiError('response', 'The backend returned an invalid export response.')
       }
-      return await response.blob()
+      const disposition = response.headers.get('content-disposition') ?? ''
+      const name = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(disposition)
+      const supplied = name?.[1] ?? name?.[2] ?? ''
+      const filename = /^[\w.-]+$/.test(supplied) && supplied.toLowerCase().endsWith('.' + download)
+        ? supplied : 'vector-report.' + download
+      return { blob: await response.blob(), filename }
     }
     try {
       return await response.json()
@@ -248,9 +253,11 @@ export const api = {
   async impact(body: { node_id: string; graph: CodeGraphResponse }, options?: Options) {
     return parse(await request('/analyze/impact', { ...options, body }), impactEntry, 'impact')
   },
-  async export(body: ExportRequest, options?: Options): Promise<Blob> {
+  async export(body: ExportRequest, options?: Options) {
     const result = await request('/export', { ...options, body, download: body.format })
-    if (!(result instanceof Blob)) throw new ApiError('response', 'The backend returned an invalid download.')
-    return result
+    if (!record(result) || !(result.blob instanceof Blob) || typeof result.filename !== 'string' || !result.blob.size) {
+      throw new ApiError('response', 'The backend returned an invalid download.')
+    }
+    return { blob: result.blob, filename: result.filename }
   },
 }

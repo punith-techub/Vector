@@ -319,7 +319,7 @@ class PythonAdapter(BaseLanguageAdapter):
 
                         short_name = call_name.split(".")[-1]
                         parsed.pending_calls.append(PendingCall(call_id, short_name, enclosing_fn_id))
-                        if is_db_sink_name(call_name):
+                        if short_name not in parsed.defined_functions and is_db_sink_name(call_name):
                             ext_id = make_node_id(path, "external", name=f"{parsed.module_stem}_db")
                             add_node(
                                 GraphNode(
@@ -336,7 +336,9 @@ class PythonAdapter(BaseLanguageAdapter):
                                 )
                             )
                             add_edge(call_id, ext_id, "uses_db", "SQL/DB")
-                        elif is_api_sink_name(call_name):
+                            if enclosing_fn_id:
+                                add_edge(enclosing_fn_id, ext_id, "uses_db", "SQL/DB")
+                        elif short_name not in parsed.defined_functions and is_api_sink_name(call_name):
                             ext_id = make_node_id(path, "external", name=f"{parsed.module_stem}_api")
                             add_node(
                                 GraphNode(
@@ -353,6 +355,8 @@ class PythonAdapter(BaseLanguageAdapter):
                                 )
                             )
                             add_edge(call_id, ext_id, "uses_api", "HTTP/API")
+                            if enclosing_fn_id:
+                                add_edge(enclosing_fn_id, ext_id, "uses_api", "HTTP/API")
 
                     if ctype == "decorated_definition":
                         defn = _child_by_field(child, "definition")
