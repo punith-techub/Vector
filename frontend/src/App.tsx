@@ -1,4 +1,4 @@
-import { Component, useEffect, useId, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useId, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Activity, Box, ChevronDown, ChevronsUpDown, CircleAlert, Code2, Cpu, Download, GitBranch,
   Network, Play, Sparkles, SquareTerminal,
@@ -71,6 +71,8 @@ export default function App() {
   const panelId = useId()
 
   useEffect(() => { void connect() }, [connect])
+  const retryCanvasConnection = useCallback(() => { void connect() }, [connect])
+  const openSource = useCallback(() => setTab('source'), [])
 
   const backendReady = connection === 'connected' || connection === 'degraded'
   const hasGraph = Boolean(graph?.nodes.length)
@@ -174,9 +176,9 @@ export default function App() {
             {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
             <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
           </div>}
-          <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={() => void connect()} />
+          <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} />
           <InputTweakerPanel />
-          <PlaybackBar />
+          <PlaybackBar openSource={openSource} />
           <details className="hardware" onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>
             <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>RAM &amp; CPU</small><ChevronDown size={16} /></summary>
             {hardwareOpen && <div className="hardware-body">
@@ -211,7 +213,8 @@ export default function App() {
 
       <footer className="statusbar">
         <span><GitBranch size={13} aria-hidden="true" /> {preset?.title ?? 'No preset selected'}</span>
-        <span>{running ? 'Executing' : traceStale ? 'Run again to refresh the trace' : trace ? 'Execution ' + trace.status :
+        <span>{running ? 'Executing' : traceStale ? 'Run again to refresh the trace' :
+          trace ? { ok: 'Execution completed', error: 'Execution failed', timeout: 'Execution timed out' }[trace.status] :
           preset && runReason ? runReason : backendReady ? 'API connected' :
             connection === 'checking' ? 'Checking API' : 'API disconnected'}</span>
       </footer>

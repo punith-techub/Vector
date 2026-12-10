@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { memo, useEffect, useMemo, useState, type RefObject } from 'react'
 import { Background, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, type NodeChange } from '@xyflow/react'
 import { Network } from 'lucide-react'
 import '@xyflow/react/dist/style.css'
@@ -14,17 +14,19 @@ const edgeTypes = { flowing: FlowingEdge }
 const rootPage = 12
 const initialViewport = { x: 24, y: 24, zoom: 1 }
 const minimapSize = { width: 150, height: 95 }
+const minimapNodeColor = (node: SkillFlowNode) =>
+  node.selected ? '#22d3ee' : node.className?.includes('execution-node') ? '#fbbf24' : '#526887'
 const relationship = {
-  calls: ['Call', '#60a5fa'], imports: ['Import', '#a5b4fc'], control_true: ['True branch', '#34d399'],
-  control_false: ['False branch', '#fb7185'], loop_back: ['Loop back', '#fbbf24'], data_flow: ['Data flow', '#22d3ee'],
-  uses_db: ['Database dependency', '#a78bfa'], uses_api: ['API dependency', '#c084fc'],
+  calls: ['Call', '#22d3ee'], imports: ['Import', '#94a3b8'], control_true: ['True branch', '#34d399'],
+  control_false: ['False branch', '#fb7185'], loop_back: ['Loop back', '#fbbf24'], data_flow: ['Data flow', '#60a5fa'],
+  uses_db: ['Database dependency', '#a78bfa'], uses_api: ['API dependency', '#a78bfa'],
 } as const
 
 type Props = { viewport: RefObject<HTMLDivElement>; onRetry: () => void }
 
-export function SkillTreeCanvas(props: Props) {
+export const SkillTreeCanvas = memo(function SkillTreeCanvas(props: Props) {
   return <ReactFlowProvider><GraphWorkspace {...props} /></ReactFlowProvider>
-}
+})
 
 function GraphWorkspace({ viewport, onRetry }: Props) {
   const graph = useWorkspaceStore((state) => state.graph)
@@ -38,7 +40,6 @@ function GraphWorkspace({ viewport, onRetry }: Props) {
   const impactFilter = useWorkspaceStore((state) => state.impactFilter)
   const level = useWorkspaceStore((state) => state.abstractionLevel)
   const bottlenecks = useWorkspaceStore((state) => state.trace?.bottlenecks)
-  const activeStep = useWorkspaceStore(selectActiveStep)
   const current = useWorkspaceStore(selectActiveExecutionNodeId)
   const previous = useWorkspaceStore(selectPreviousExecutionNodeId)
   const follow = useWorkspaceStore((state) => state.followExecution)
@@ -52,6 +53,10 @@ function GraphWorkspace({ viewport, onRetry }: Props) {
   const [sizes, setSizes] = useState<Map<string, Size>>(() => new Map())
   const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null)
   const [branchNotice, setBranchNotice] = useState<string | null>(null)
+  const unmappedSource = useWorkspaceStore((state) => {
+    const step = selectActiveStep(state)
+    return state.graph && step && !indexGraph(state.graph).nodes.has(step.node_id) ? step.file_path + ':' + step.line : null
+  })
   const index = graph ? indexGraph(graph) : null
 
   useEffect(() => {
@@ -84,8 +89,7 @@ function GraphWorkspace({ viewport, onRetry }: Props) {
   const flagByNode = useMemo(() => new Map(bottlenecks?.map((item) => [item.node_id, item.reason])), [bottlenecks])
   const breadcrumb = index ? hierarchyPath(index, selected ?? match ?? graph?.root_node_id ?? null) : []
   const activeRelationship = index ? executionEdge(index, previous, current) : undefined
-  const notice = graph && activeStep && (!current || !index?.nodes.has(current))
-    ? 'Unmapped execution step · ' + activeStep.file_path + ':' + activeStep.line : branchNotice
+  const notice = unmappedSource ? 'Unmapped execution step · ' + unmappedSource : branchNotice
 
   function motionDuration() {
     return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 180
@@ -136,35 +140,37 @@ function GraphWorkspace({ viewport, onRetry }: Props) {
     })
   }
 
-  const nodes = useMemo<SkillFlowNode[]>(() => {
+  const staticNodes = useMemo<SkillFlowNode[]>(() => {
     if (!index) return []
     return visibleIds.flatMap((id) => {
       const node = index.nodes.get(id)
       const position = layout.get(id)
       if (!node || !position) return []
       const children = index.children.get(id) ?? []
-      const active = current === id
       const impacted = impact?.enabled && impact.affected.has(id)
       const bottleneck = flagByNode.get(id)
       const matched = matchSet.has(id)
-      const dimmed = impact?.enabled && !active && id !== selected && !impacted
+      const dimmed = impact?.enabled && id !== selected && !impacted
       return [{
         id, type: 'skill', position: { x: position.x, y: position.y }, selected: id === selected,
         measured: sizes.get(id),
         sourcePosition: direction === 'TB' ? Position.Bottom : Position.Right,
         targetPosition: direction === 'TB' ? Position.Top : Position.Left,
         ariaLabel: node.label + ', ' + node.kind + ', ' + node.file_path + ', line ' + node.start_line,
-        className: [active && 'execution-node', bottleneck && 'bottleneck-node', matched && 'matched-node',
+        className: [bottleneck && 'bottleneck-node', matched && 'matched-node',
           impacted && 'impacted-node', dimmed && 'dimmed-node'].filter(Boolean).join(' '),
         data: { node, children: children.length, canExpand: children.some((child) => {
           const entry = index.nodes.get(child)
           return entry ? atLevel(entry, level) : false
-        }), direction, active, matched, impacted: !!impacted, bottleneck },
+        }), direction, active: false, matched, impacted: !!impacted, bottleneck },
       }]
     })
-  }, [index, visibleIds, layout, sizes, current, impact, flagByNode, matchSet, selected, direction, level])
+  }, [index, visibleIds, layout, sizes, impact, flagByNode, matchSet, selected, direction, level])
+  const nodes = useMemo(() => current && visible.has(current) ? staticNodes.map((node) => node.id === current
+    ? { ...node, className: node.className + ' execution-node', data: { ...node.data, active: true } } : node)
+    : staticNodes, [current, staticNodes, visible])
 
-  const edges = useMemo<SkillFlowEdge[]>(() => {
+  const staticEdges = useMemo<SkillFlowEdge[]>(() => {
     if (!index) return []
     const pointers: SkillFlowEdge[] = visibleIds.flatMap((child) => {
       const parent = index.parents.get(child)
@@ -176,21 +182,24 @@ function GraphWorkspace({ viewport, onRetry }: Props) {
     for (const { edge, offset } of routes) {
       const [name, color] = relationship[edge.kind]
       const label = edge.label ? name + ' · ' + edge.label : name
-      const animated = edge.id === activeRelationship
       const related = impact?.enabled && impact.relationship(edge)
-      const stroke = animated ? '#22d3ee' : color
       pointers.push({
         id: 'relationship:' + edge.id, source: edge.source, target: edge.target, type: 'flowing',
         ariaLabel: label + ': ' + index.nodes.get(edge.source)?.label + ' to ' + index.nodes.get(edge.target)?.label,
-        animated, zIndex: animated ? 3 : 1, selectable: false,
-        markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15 },
-        style: { stroke, strokeWidth: animated || related ? 2.6 : 1.6,
-          opacity: impact?.enabled && !related && !animated ? 0.30 : 1 },
+        zIndex: 1, selectable: false,
+        markerEnd: { type: MarkerType.ArrowClosed, color, width: 15, height: 15 },
+        style: { stroke: color, strokeWidth: related ? 2.6 : 1.6,
+          opacity: impact?.enabled && !related ? 0.30 : 1 },
         data: { direction, offset, label, selfSize: edge.source === edge.target ? layout.get(edge.source) : undefined },
       })
     }
     return pointers
-  }, [index, visibleIds, visible, routes, direction, impact, layout, activeRelationship])
+  }, [index, visibleIds, visible, routes, direction, impact, layout])
+  const edges = useMemo(() => activeRelationship ? staticEdges.map((edge) =>
+    edge.id !== 'relationship:' + activeRelationship || !edge.data ? edge : {
+      ...edge, zIndex: 3, className: 'current-relationship', data: { ...edge.data, active: true },
+      style: { ...edge.style, strokeWidth: 2.8, opacity: 1 },
+    }) : staticEdges, [activeRelationship, staticEdges])
 
   const heading = pending ? 'Analyzing source' : graph ? 'No graph nodes' : preset ? 'Graph unavailable' : 'No graph loaded'
   return <>
@@ -232,7 +241,7 @@ function GraphWorkspace({ viewport, onRetry }: Props) {
         <Background gap={24} size={1} color="#29364a" />
         {showMinimap && <MiniMap ariaLabel="Skill tree minimap" position="top-right" pannable zoomable style={minimapSize}
           maskColor="rgba(11,14,20,.74)"
-          nodeColor={(node) => node.selected ? '#22d3ee' : node.className?.includes('execution-node') ? '#fbbf24' : '#526887'} />}
+          nodeColor={minimapNodeColor} />}
       </ReactFlow> : <div className="canvas-empty">
         <div className="empty-symbol"><Network size={29} aria-hidden="true" /></div>
         <h2>{heading}</h2>

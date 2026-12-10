@@ -1,62 +1,129 @@
-import { useEffect } from 'react'
-import { Pause, Play, SkipBack, SkipForward, Terminal } from 'lucide-react'
-import { selectSteps, useWorkspaceStore } from '../../store/useWorkspaceStore'
+import { useEffect, useState } from 'react'
+import { ChevronLeft, ChevronRight, FileCode, Pause, Play, RotateCcw, SkipBack, SkipForward, Terminal } from 'lucide-react'
+import { selectActiveStep, selectCanPlay, selectSteps, useWorkspaceStore } from '../../store/useWorkspaceStore'
+import { indexGraph } from '../canvas/graphModel'
+import { attachPlaybackClock, playbackSpeeds } from './playbackClock'
+import { eventIcons, ExecutionComparison, ExecutionHistory, ExecutionOutput, formatMetric, peakTrackedBytes } from './ExecutionDetails'
 
-export function PlaybackBar() {
+type Drawer = 'history' | 'output' | 'comparison'
+
+export function PlaybackBar({ openSource }: { openSource?: () => void }) {
   const trace = useWorkspaceStore((state) => state.trace)
+  const baseline = useWorkspaceStore((state) => state.baselineTrace)
+  const steps = useWorkspaceStore(selectSteps)
+  const active = useWorkspaceStore(selectActiveStep)
   const index = useWorkspaceStore((state) => state.currentStepIndex)
   const playing = useWorkspaceStore((state) => state.isPlaying)
+  const canPlay = useWorkspaceStore(selectCanPlay)
   const speed = useWorkspaceStore((state) => state.playbackSpeed)
-  const selectStep = useWorkspaceStore((state) => state.selectStep)
-  const navigateToStep = useWorkspaceStore((state) => state.navigateToStep)
+  const seek = useWorkspaceStore((state) => state.navigateToStep)
+  const restart = useWorkspaceStore((state) => state.restartPlayback)
   const setPlaying = useWorkspaceStore((state) => state.setPlaying)
-  const setPlaybackSpeed = useWorkspaceStore((state) => state.setPlaybackSpeed)
+  const setSpeed = useWorkspaceStore((state) => state.setPlaybackSpeed)
   const follow = useWorkspaceStore((state) => state.followExecution)
   const setFollow = useWorkspaceStore((state) => state.setFollowExecution)
-  const stale = useWorkspaceStore((state) => state.traceStale)
   const running = useWorkspaceStore((state) => state.running)
-  const count = useWorkspaceStore((state) => selectSteps(state).length)
-  const playingAtEnd = index >= count - 1
+  const epoch = useWorkspaceStore((state) => state.playbackEpoch)
+  const phase = useWorkspaceStore((state) => {
+    if (state.analyzing || state.analysisPending) return 'Analyzing'
+    if (state.traceStale) return 'Trace stale'
+    if (state.running) return state.streamStarted || state.streamedSteps.length ? 'Receiving trace' : 'Starting sandbox'
+    if (state.trace?.status === 'timeout' || state.executionOutcome === 'timed-out') return 'Timed out'
+    if (state.trace?.status === 'error' || state.executionOutcome === 'failed') return 'Failed'
+    if (state.executionOutcome === 'cancelled') return 'Cancelled locally'
+    return state.trace ? 'Completed' : 'Idle'
+  })
+  const activeNode = useWorkspaceStore((state) => {
+    const step = selectActiveStep(state)
+    return step?.node_id && state.graph ? indexGraph(state.graph).nodes.get(step.node_id)?.label : undefined
+  })
+  const sourceAvailable = useWorkspaceStore((state) => {
+    const path = selectActiveStep(state)?.file_path
+    return !!path && state.files.some((file) => file.path === path)
+  })
+  const [drawer, setDrawer] = useState<Drawer | null>(null)
 
-  useEffect(() => {
-    if (!playing) return
-    if (playingAtEnd) {
-      if (!running) setPlaying(false)
-      return
-    }
-    const timer = window.setTimeout(() => selectStep(index + 1), 700 / speed)
-    return () => window.clearTimeout(timer)
-  }, [index, playing, playingAtEnd, running, selectStep, setPlaying, speed])
+  useEffect(attachPlaybackClock, [])
 
-  return (
-    <section className="playback" aria-label="Playback controls">
+  const count = steps.length
+  const atEnd = count === 0 || index >= count - 1
+  const playback = playing ? (running && atEnd ? 'Waiting for next trace step' :
+    running ? 'Playing buffered trace' : 'Replaying recorded trace') : count > 0 ? 'Paused' : null
+  const EventIcon = active ? eventIcons[active.event] : null
+  const peak = trace ? peakTrackedBytes(trace) : null
+
+  function inspectStep(target: number) {
+    seek(target)
+    openSource?.()
+  }
+
+  function toggleDrawer(name: Drawer) {
+    setDrawer((current) => current === name ? null : name)
+  }
+
+  return <section className="execution-workbench" aria-label="Execution playback">
+    <div className="playback" role="group" aria-label="Playback controls">
       <div className="playback-label"><Terminal size={15} aria-hidden="true" /> Playback</div>
       <div className="transport">
+        <button className="icon-button" title="First step" aria-label="First step" disabled={index === 0}
+          onClick={() => seek(0)}><SkipBack size={14} /></button>
         <button className="icon-button" title="Previous step" aria-label="Previous step" disabled={index === 0}
-          onClick={() => navigateToStep(index - 1)}><SkipBack size={15} /></button>
+          onClick={() => seek(index - 1)}><ChevronLeft size={16} /></button>
         <button className="icon-button play-button" title={playing ? 'Pause' : 'Play'} aria-label={playing ? 'Pause' : 'Play'}
-          disabled={count < 2} onClick={() => {
-            if (!playing && playingAtEnd) selectStep(0)
-            setPlaying(!playing)
-          }}>{playing ? <Pause size={15} /> : <Play size={15} />}</button>
-        <button className="icon-button" title="Next step" aria-label="Next step" disabled={count === 0 || playingAtEnd}
-          onClick={() => navigateToStep(index + 1)}><SkipForward size={15} /></button>
+          disabled={!canPlay && !playing} onClick={() => setPlaying(!playing)}>{playing ? <Pause size={15} /> : <Play size={15} />}</button>
+        <button className="icon-button" title="Next step" aria-label="Next step" disabled={atEnd}
+          onClick={() => seek(index + 1)}><ChevronRight size={16} /></button>
+        <button className="icon-button" title="Last available step" aria-label="Last available step" disabled={atEnd}
+          onClick={() => seek(count - 1)}><SkipForward size={14} /></button>
+        <button className="icon-button" title="Restart playback" aria-label="Restart playback" disabled={!count}
+          onClick={restart}><RotateCcw size={14} /></button>
       </div>
       <input type="range" aria-label="Execution step" className="timeline" min={0} max={Math.max(0, count - 1)}
-        value={index} disabled={count < 2} onChange={(event) => navigateToStep(Number(event.target.value))} />
-      <span className="playback-count">{count ? (index + 1) + ' / ' + count :
-        stale ? 'Trace stale' : running ? 'Awaiting trace' : 'No trace'}</span>
-      <select className="speed" aria-label="Playback speed" disabled={count < 2} value={speed}
-        onChange={(event) => setPlaybackSpeed(Number(event.target.value))}>
-        {[0.25, 0.5, 1, 2, 4].map((value) => <option key={value} value={value}>{value}×</option>)}
+        value={index} aria-valuetext={count ? 'Step ' + (index + 1) + ' of ' + count : 'No recorded steps'}
+        disabled={count < 2} onChange={(event) => seek(Number(event.target.value))} />
+      <span className="playback-count">{count ? (index + 1) + ' / ' + count : 'No trace'}</span>
+      <select className="speed" aria-label="Playback speed" disabled={!canPlay} value={speed}
+        onChange={(event) => setSpeed(Number(event.target.value))}>
+        {playbackSpeeds.map((value) => <option key={value} value={value}>{value}×</option>)}
       </select>
       {count > 0 && <label className="playback-follow">
         <input type="checkbox" checked={follow} onChange={(event) => setFollow(event.target.checked)} /> Follow execution
       </label>}
-      {trace && <details className="stdout">
-        <summary>Output</summary>
-        <pre>{[trace.stdout, trace.stderr].filter(Boolean).join('\n') || 'No output.'}</pre>
-      </details>}
-    </section>
-  )
+    </div>
+
+    <div className="execution-info">
+      <div className="execution-indicators" role="status"><strong>{phase}</strong>{playback && <span>{playback}</span>}</div>
+      {active && EventIcon && <div className="execution-operation" role="group" aria-label="Current operation" data-event={active.event}>
+        <EventIcon size={15} aria-hidden="true" />
+        <span className="execution-event-kind">{active.event}</span>
+        <strong title={active.operation_label}>{active.operation_label}</strong>
+        <button className="execution-source" disabled={!sourceAvailable} onClick={() => inspectStep(index)}
+          aria-label={'Inspect source ' + active.file_path + ':' + active.line}
+          title={sourceAvailable ? active.file_path + ':' + active.line : 'Unavailable source file · ' + active.file_path + ':' + active.line}>
+          <FileCode size={13} aria-hidden="true" /><span>{active.file_path}:{active.line}</span>
+        </button>
+        <small title={activeNode ?? 'No matching graph node'}>{activeNode ?? 'Unmapped node'}</small>
+        <small title="Simulated CPU stage" aria-label={'Simulated CPU · ' + active.cpu.stage}>CPU sim. · {active.cpu.stage}</small>
+      </div>}
+      <div className="execution-inspectors">
+        {count > 0 && <button className="button" aria-expanded={drawer === 'history'} onClick={() => toggleDrawer('history')}>History</button>}
+        {trace && <>
+          <button className="button" aria-expanded={drawer === 'output'} onClick={() => toggleDrawer('output')}>Output</button>
+          <button className="button" aria-expanded={drawer === 'comparison'} onClick={() => toggleDrawer('comparison')}>Compare</button>
+        </>}
+      </div>
+    </div>
+
+    {phase === 'Cancelled locally' && <p className="execution-summary">The client stopped listening. Server worker termination was not confirmed.</p>}
+    {trace && <div className="execution-summary" aria-label="Execution summary">
+      <span>{formatMetric(count)} recorded {count === 1 ? 'step' : 'steps'}</span>
+      <span>Reported duration {formatMetric(trace.duration_ms)} ms</span>
+      {peak !== null && <span>{trace.sandbox_mode === 'c_vm' ? 'Peak virtual heap' : 'Peak tracked allocations'} {formatMetric(peak)} B</span>}
+      <span>Sandbox {trace.sandbox_mode === 'c_vm' ? 'C VM · virtual addresses' : trace.sandbox_mode}</span>
+      <span>{formatMetric(trace.bottlenecks.length)} {trace.bottlenecks.length === 1 ? 'bottleneck' : 'bottlenecks'}</span>
+    </div>}
+    {drawer === 'history' && count > 0 && <ExecutionHistory key={epoch} current={index} steps={steps} seek={inspectStep} />}
+    {drawer === 'output' && trace && <ExecutionOutput key={epoch} trace={trace} />}
+    {drawer === 'comparison' && trace && <ExecutionComparison trace={trace} baseline={baseline} />}
+  </section>
 }

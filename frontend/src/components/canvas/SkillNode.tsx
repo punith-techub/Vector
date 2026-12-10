@@ -2,7 +2,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { Box, Braces, Code2, Database, FileCode2, GitBranch, Layers3, Minus, Plus, Repeat2, TriangleAlert } from 'lucide-react'
 import { memo } from 'react'
 import type { GraphNode } from '../../api/contracts'
-import { useWorkspaceStore } from '../../store/useWorkspaceStore'
+import { selectActiveStep, selectPreviousExecutionNodeId, selectVisitedNode, useWorkspaceStore } from '../../store/useWorkspaceStore'
 import type { Direction } from './graphLayout'
 
 const icons = {
@@ -26,12 +26,22 @@ export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<S
   const expanded = useWorkspaceStore((state) => state.expandedNodeIds.has(node.id))
   const selectNode = useWorkspaceStore((state) => state.selectNode)
   const toggleNode = useWorkspaceStore((state) => state.toggleNode)
+  const visited = useWorkspaceStore((state) => selectVisitedNode(state, node.id))
+  const previous = useWorkspaceStore((state) => selectPreviousExecutionNodeId(state) === node.id)
+  const stepStatus = useWorkspaceStore((state) => {
+    if (!data.active) return null
+    if (selectActiveStep(state)?.event === 'exception') return 'Exception'
+    if (state.trace?.status === 'ok' && !state.isPlaying && state.currentStepIndex === state.trace.steps.length - 1) return 'Completed'
+    return state.isPlaying ? 'Playing' : 'Current step'
+  })
   const Icon = icons[node.kind]
   const range = node.start_line === node.end_line ? 'L' + node.start_line : 'L' + node.start_line + '–' + node.end_line
   const filename = node.file_path.split(/[/\\]/).at(-1) ?? node.file_path
-  const status = [data.active && 'Executing', selected && 'Selected', data.impacted && 'Impacted', data.matched && 'Match'].filter(Boolean)
+  const trail = previous && !data.active ? 'Previous' : visited && !data.active ? 'Visited' : null
+  const status = [stepStatus, trail, selected && 'Selected', data.impacted && 'Impacted', data.matched && 'Match'].filter(Boolean)
 
-  return <div className={'skill-node kind-' + node.kind}>
+  return <div className={['skill-node', 'kind-' + node.kind, trail && 'visited-card',
+    previous && !data.active && 'previous-card', stepStatus === 'Exception' && 'exception-card'].filter(Boolean).join(' ')}>
     <Handle type="target" position={direction === 'TB' ? Position.Top : Position.Left} />
     <button className="node-label nodrag" aria-pressed={selected} onClick={(event) => { event.stopPropagation(); selectNode(node.id) }}
       title={[node.label, node.file_path + ':' + node.start_line, node.summary].filter(Boolean).join('\n')}>
@@ -46,7 +56,7 @@ export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<S
       aria-label={(expanded ? 'Collapse ' : 'Expand ') + node.label} aria-expanded={expanded} disabled={!data.canExpand}
       onClick={(event) => { event.stopPropagation(); toggleNode(node.id) }}
     >{expanded ? <Minus size={13} /> : <Plus size={13} />} {children}</button>}
-    <span className="node-states">
+    <span className="node-states" title={status.join(' · ')}>
       {bottleneck && <span title={bottleneck}><TriangleAlert size={12} aria-hidden="true" /> Bottleneck</span>}
       {status.map((label) => <span key={String(label)}>{label}</span>)}
     </span>

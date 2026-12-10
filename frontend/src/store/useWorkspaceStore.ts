@@ -24,6 +24,8 @@ type State = {
   currentStepIndex: number
   inspectionStepIndex: number | null
   isPlaying: boolean
+  playbackEpoch: number
+  playbackMotionIndex: number | null
   followExecution: boolean
   playbackSpeed: number
   expandedNodeIds: Set<string>
@@ -38,6 +40,9 @@ type State = {
   analyzing: boolean
   analysisPending: boolean
   running: boolean
+  executionTransport: Transport | null
+  streamStarted: boolean
+  executionOutcome: 'cancelled' | 'failed' | 'timed-out' | null
   connectionError: string | null
   analysisError: string | null
   executionError: string | null
@@ -60,6 +65,8 @@ type Workspace = State & {
   selectNode: (id: string) => void
   selectStep: (index: number) => void
   navigateToStep: (index: number) => void
+  advancePlayback: () => void
+  restartPlayback: () => void
   setFollowExecution: (follow: boolean) => void
   setPlaybackSpeed: (speed: number) => void
   setPlaying: (playing: boolean) => void
@@ -72,7 +79,8 @@ type Workspace = State & {
 
 const emptyExecution = {
   trace: null, baselineTrace: null, streamedSteps: [] as TraceStep[], currentStepIndex: 0,
-  inspectionStepIndex: null, isPlaying: false, executionError: null,
+  inspectionStepIndex: null, isPlaying: false, playbackMotionIndex: null, executionError: null,
+  executionTransport: null, streamStarted: false, executionOutcome: null,
 }
 
 const initialState = (): State => ({
@@ -81,7 +89,7 @@ const initialState = (): State => ({
   activeFile: null, graph: null, graphInitialized: false, followExecution: false, playbackSpeed: 1,
   expandedNodeIds: new Set(), abstractionLevel: 2, selectedNodeId: null, impactFilter: 'off',
   inputs: {}, workspaceRevision: 0, sourceRevision: 0, edited: false, traceStale: false,
-  analyzing: false, analysisPending: false, running: false, connectionError: null, analysisError: null,
+  analyzing: false, analysisPending: false, running: false, playbackEpoch: 0, connectionError: null, analysisError: null,
 })
 
 export const EDIT_ANALYSIS_DELAY_MS = 350
@@ -89,6 +97,23 @@ export const selectSteps = (state: State) => state.trace?.steps ?? state.streame
 export const selectActiveStep = (state: State) => selectSteps(state)[state.currentStepIndex] ?? null
 export const selectActiveExecutionNodeId = (state: State) => selectActiveStep(state)?.node_id || null
 export const selectPreviousExecutionNodeId = (state: State) => selectSteps(state)[state.currentStepIndex - 1]?.node_id || null
+export const selectCanPlay = (state: State) => selectSteps(state).length > 1 ||
+  (state.running && state.executionTransport === 'stream')
+const visitedTraces = new WeakMap<TraceStep[], { index: number; nodes: Set<string> }>()
+export function selectVisitedNode(state: State, nodeId: string): boolean {
+  const steps = selectSteps(state)
+  const index = Math.min(state.currentStepIndex, steps.length - 1)
+  let visited = visitedTraces.get(steps)
+  if (!visited || visited.index > index) {
+    visited = { index: -1, nodes: new Set() }
+    visitedTraces.set(steps, visited)
+  }
+  while (visited.index < index) {
+    const node = steps[++visited.index]?.node_id
+    if (node) visited.nodes.add(node)
+  }
+  return visited.nodes.has(nodeId)
+}
 export const selectEditorStep = (state: State) => state.followExecution ? selectActiveStep(state) :
   state.inspectionStepIndex === null ? null : selectSteps(state)[state.inspectionStepIndex] ?? null
 
@@ -167,6 +192,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
     stopExecution()
     return {
       ...emptyExecution, running: false,
+      playbackEpoch: state.playbackEpoch + 1,
       traceStale: state.traceStale || !!state.trace || state.streamedSteps.length > 0,
     }
   }
@@ -211,7 +237,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       priorSource = undefined
       const originalFiles = structuredClone(preset.files)
       set({
-        ...emptyExecution, preset, originalFiles, files: structuredClone(originalFiles),
+        ...emptyExecution, playbackEpoch: state.playbackEpoch + 1, preset, originalFiles, files: structuredClone(originalFiles),
         activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), graph: null, graphInitialized: false,
         selectedNodeId: null, expandedNodeIds: new Set(), edited: false, traceStale: false,
         analyzing: false, analysisPending: false, running: false, analysisError: null,
@@ -290,23 +316,34 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       }
       execution = task
       const { signal } = task.controller
-      set({ ...emptyExecution, running: true, traceStale: false })
+      set({ ...emptyExecution, playbackEpoch: state.playbackEpoch + 1, running: true, traceStale: false, executionTransport: transport })
       try {
         const trace = transport === 'stream'
-          ? await streamExecution(body, { signal, onStep: (step) => get().receiveTraceStep(signal, step) })
+          ? await streamExecution(body, {
+            signal,
+            onStarted: () => { if (execution === task && !signal.aborted) set({ streamStarted: true }) },
+            onStep: (step) => get().receiveTraceStep(signal, step),
+          })
           : await api.execute(body, { signal })
         get().completeExecution(signal, trace)
       } catch (error) {
         if (execution === task) {
           execution = undefined
-          set({ ...emptyExecution, running: false, executionError: message(error, 'Sandbox execution failed.') })
+          set({
+            running: false, isPlaying: false, playbackMotionIndex: null,
+            executionOutcome: error instanceof ApiError && error.kind === 'timeout' ? 'timed-out' : 'failed',
+            executionError: message(error, 'Sandbox execution failed.'),
+          })
         }
       }
     },
     cancelExecution() {
       if (!execution) return
       stopExecution()
-      set({ ...emptyExecution, running: false })
+      set((state) => ({
+        running: false, isPlaying: false, playbackMotionIndex: null,
+        playbackEpoch: state.playbackEpoch + 1, executionOutcome: 'cancelled',
+      }))
     },
     receiveTraceStep(session, step) {
       if (execution?.controller.signal !== session || session.aborted) return
@@ -334,6 +371,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       set({
         trace, baselineTrace, streamedSteps: [], currentStepIndex: Math.min(state.currentStepIndex, Math.max(0, trace.steps.length - 1)),
         running: false, traceStale: false,
+        ...(trace.status !== 'ok' ? { isPlaying: false, playbackMotionIndex: null } : {}),
         ...(state.followExecution && state.streamedSteps.length === 0 && first &&
           state.files.some((file) => file.path === first.file_path) ? { activeFile: first.file_path } : {}),
       })
@@ -349,12 +387,34 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
     selectStep(index) {
       const state = get()
       if (!Number.isInteger(index) || !selectSteps(state)[index]) return
-      set({ currentStepIndex: index, ...(state.followExecution ? { activeFile: fileForStep(state, index) } : {}) })
+      set({ currentStepIndex: index, playbackMotionIndex: null, ...(state.followExecution ? { activeFile: fileForStep(state, index) } : {}) })
     },
     navigateToStep(index) {
       const state = get()
-      if (!Number.isInteger(index) || !selectSteps(state)[index]) return
-      set({ currentStepIndex: index, inspectionStepIndex: index, activeFile: fileForStep(state, index), isPlaying: false })
+      const count = selectSteps(state).length
+      if (!Number.isFinite(index) || count === 0) return
+      const step = Math.max(0, Math.min(Math.trunc(index), count - 1))
+      set({ currentStepIndex: step, inspectionStepIndex: step, activeFile: fileForStep(state, step),
+        isPlaying: false, playbackMotionIndex: null })
+    },
+    advancePlayback() {
+      const state = get()
+      if (!state.isPlaying) return
+      const index = state.currentStepIndex + 1
+      if (!selectSteps(state)[index]) {
+        if (!state.running) get().setPlaying(false)
+        return
+      }
+      set({ currentStepIndex: index, playbackMotionIndex: index,
+        ...(state.followExecution ? { activeFile: fileForStep(state, index) } : {}) })
+    },
+    restartPlayback() {
+      const state = get()
+      if (selectSteps(state).length === 0) return
+      set({
+        currentStepIndex: 0, inspectionStepIndex: null, playbackMotionIndex: null, playbackEpoch: state.playbackEpoch + 1,
+        isPlaying: selectCanPlay(state), ...(state.followExecution ? { activeFile: fileForStep(state, 0) } : {}),
+      })
     },
     setFollowExecution(follow) {
       const state = get()
@@ -362,7 +422,17 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
         ...(follow ? { activeFile: fileForStep(state, state.currentStepIndex) } : {}) })
     },
     setPlaybackSpeed(speed) { if ([0.25, 0.5, 1, 2, 4].includes(speed)) set({ playbackSpeed: speed }) },
-    setPlaying(playing) { set({ isPlaying: playing && selectSteps(get()).length > 1 }) },
+    setPlaying(playing) {
+      const state = get()
+      if (playing && selectCanPlay(state) && !state.running && state.currentStepIndex >= selectSteps(state).length - 1) {
+        get().restartPlayback()
+        return
+      }
+      const next = playing && selectCanPlay(state)
+      if (state.isPlaying !== next || (!next && state.playbackMotionIndex !== null)) {
+        set({ isPlaying: next, playbackMotionIndex: null })
+      }
+    },
     toggleNode(id) {
       set((state) => {
         const expandedNodeIds = new Set(state.expandedNodeIds)
@@ -381,7 +451,8 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       stopExecution()
       lastSuccess = undefined
       priorSource = undefined
-      set({ ...initialState(), workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1 })
+      set({ ...initialState(), playbackEpoch: state.playbackEpoch + 1,
+        workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1 })
     },
   }
 })

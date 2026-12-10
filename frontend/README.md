@@ -74,3 +74,24 @@ pulse. A transitive impact view highlights nodes and their real relationships.
 Run the deterministic 25, 100, 500 and 1,000 node benchmarks with
 `npm.cmd test -- --run src/__tests__/progressive_graph.test.ts --disableConsoleIntercept`.
 The benchmark reports projection, search and Dagre time without browser paint.
+
+## Recorded execution playback
+
+One workspace clock drives playback. Manual step controls, history selection,
+and source inspection pause movement. Restart replays the available recording
+from the first step without contacting the sandbox. At the end of a live
+buffer, the clock waits for another ordered step. Speed changes restart the
+current dwell and update the finite edge pulse. Pausing clears the moving bead.
+Reduced-motion mode retains the current node and static relationship highlights.
+
+The operation inspector and history can use streamed steps immediately. The
+hardware panel receives the final canonical trace with its recorded metadata.
+The editor receives recorded source locations when Follow Execution is active
+or when the user intentionally selects a step. The frontend does not infer
+physical RAM usage or processor counters from tracked allocations or simulated
+CPU state. Transport cancellation stops the local response stream.
+
+The playback benchmark uses deterministic, test-only recordings of 1, 25, 100,
+and 400 steps. Run it with
+`npm.cmd test -- --run src/__tests__/playback_clock.test.ts --disableConsoleIntercept`.
+It measures clock and cursor bookkeeping with a virtual timer, excluding paint.

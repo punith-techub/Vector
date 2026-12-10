@@ -3,6 +3,7 @@ import type { ExecuteRequest, ExecutionTraceResponse, TraceStep } from './contra
 
 type StreamOptions = {
   signal: AbortSignal
+  onStarted?: () => void
   onStep: (step: TraceStep) => void
   timeoutMs?: number
 }
@@ -10,7 +11,7 @@ type StreamOptions = {
 /** One request per socket. The server buffers execution before emitting steps. */
 export async function streamExecution(
   request: ExecuteRequest,
-  { signal, onStep, timeoutMs = 20000 }: StreamOptions,
+  { signal, onStarted, onStep, timeoutMs = 20000 }: StreamOptions,
 ): Promise<ExecutionTraceResponse> {
   assertExecutionRequest(request)
   if (signal.aborted) throw new ApiError('cancelled', 'Request cancelled.')
@@ -76,6 +77,7 @@ export async function streamExecution(
               throw new ApiError('policy', 'The backend reported an unexpected sandbox mode.')
             }
             started = true
+            onStarted?.()
             break
           case 'trace_step': {
             if (!started || !('step' in value) || !isTraceStep(value.step)) throw malformed()
