@@ -1,0 +1,140 @@
+"""Unit and API tests for Eshan's multi-language Tree-sitter + NetworkX analyzer."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+if str(_PROJECT_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT / "backend"))
+
+from app.analyzer.registry import detect_file_language, get_adapter, supported_languages
+from app.main import app
+from app.presets import get_preset
+from contracts.schemas import CodeFile, make_node_id
+
+client = TestClient(app)
+
+
+def test_supported_languages_and_extension_detection() -> None:
+    assert set(supported_languages()) == {"python", "c", "java", "fortran", "cobol"}
+    assert detect_file_language(CodeFile(path="app.py", content="")) == "python"
+    assert detect_file_language(CodeFile(path="heap.c", content="")) == "c"
+    assert detect_file_language(CodeFile(path="OrderService.java", content="")) == "java"
+    assert detect_file_language(CodeFile(path="matrix.f90", content="")) == "fortran"
+    assert detect_file_language(CodeFile(path="payroll.cob", content="")) == "cobol"
+
+
+def test_multifile_python_order_app_and_impact() -> None:
+    preset = get_preset("order-transaction-app")
+    assert preset is not None
+
+    resp = client.post(
+        "/api/analyze",
+        json={
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "language": "python",
+            "abstraction_level": 3,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    edge_kinds = {e["kind"] for e in data["edges"]}
+    assert "imports" in edge_kinds
+    assert "calls" in edge_kinds
+    assert "uses_db" in edge_kinds
+
+    assert "db.save_order" in data["impact_map"]
+    assert "api.py" in data["impact_map"]["db.save_order"]["upstream"]
+
+    impact_resp = client.post(
+        "/api/analyze/impact",
+        json={
+            "node_id": "db.save_order",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "language": "python",
+        },
+    )
+    assert impact_resp.status_code == 200
+    assert "api.py" in impact_resp.json()["upstream"]
+
+    missing_resp = client.post(
+        "/api/analyze/impact",
+        json={
+            "node_id": "nonexistent.node",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "language": "python",
+        },
+    )
+    assert missing_resp.status_code == 404
+
+
+def test_all_five_languages_parse_with_valid_lines() -> None:
+    samples = [
+        (
+            "python",
+            "search.py",
+            "def binary_search(arr, key):\n    low = 0\n    while low < len(arr):\n        if arr[low] == key:\n            return low\n        low += 1\n    return -1\n",
+        ),
+        (
+            "c",
+            "heap_demo.c",
+            "#include <stdlib.h>\nint main() {\n    int *p = (int*)malloc(16);\n    p = (int*)realloc(p, 32);\n    if (p != NULL) {\n        free(p);\n    }\n    return 0;\n}\n",
+        ),
+        (
+            "java",
+            "OrderService.java",
+            "public class OrderService {\n    public void processOrder(int qty) {\n        if (qty > 0) {\n            saveOrder(qty);\n        }\n    }\n    public void saveOrder(int qty) {}\n}\n",
+        ),
+        (
+            "fortran",
+            "matrix.f90",
+            "PROGRAM MATRIX\n  INTEGER :: I\n  DO I = 1, 10\n    IF (I .GT. 5) THEN\n      CALL COMPUTE(I)\n    END IF\n  END DO\nEND PROGRAM MATRIX\nSUBROUTINE COMPUTE(X)\n  INTEGER :: X\nEND SUBROUTINE COMPUTE\n",
+        ),
+        (
+            "cobol",
+            "payroll.cob",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. PAYROLL.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n           PERFORM CALC-TAX.\n           EXEC SQL SELECT * FROM EMP END-EXEC.\n           STOP RUN.\n       CALC-TAX.\n           IF GROSS > 1000\n               CALL 'TAXMOD'\n           END-IF.\n",
+        ),
+    ]
+
+    for lang, path, code in samples:
+        adapter = get_adapter(lang)
+        parsed = adapter.parse_file(path, code, is_root=True)
+        assert len(parsed.nodes) >= 3, f"{lang} parsed only {len(parsed.nodes)} nodes"
+        for node in parsed.nodes:
+            assert node.start_line >= 1
+            assert node.end_line >= node.start_line
+            assert node.file_path == path
+            if node.kind == "module":
+                assert node.id == make_node_id(path, "module")
+
+
+def test_abstraction_levels_progressive_detail() -> None:
+    preset = get_preset("binary-search-lab")
+    assert preset is not None
+
+    counts = []
+    for level in (1, 2, 3):
+        resp = client.post(
+            "/api/analyze",
+            json={
+                "files": [f.model_dump() for f in preset.files],
+                "entry_file": preset.entry_file,
+                "language": "python",
+                "abstraction_level": level,
+            },
+        )
+        assert resp.status_code == 200
+        counts.append(len(resp.json()["nodes"]))
+
+    assert counts[0] <= counts[1] <= counts[2]
