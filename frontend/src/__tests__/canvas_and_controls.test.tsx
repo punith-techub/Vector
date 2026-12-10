@@ -37,13 +37,15 @@ afterEach(async () => {
   Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
 })
 
-describe('AURA CodeViz foundation', () => {
+describe('Vector foundation', () => {
   it('renders the workbench offline and disables graph and execution controls', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 503 }))
     vi.stubGlobal('fetch', fetch)
     await render()
 
-    expect(container.querySelector('header')?.textContent).toContain('AURA CodeViz')
+    expect(container.querySelector('.brand strong')?.textContent).toBe('Vector')
+    expect(container.querySelector('.brand')?.textContent).toContain('Interactive Code Intelligence')
+    expect(container.querySelector('.brand')?.textContent).toContain('Built by Team AURA')
     expect(container.querySelector('h1')?.textContent).toBe('Skill Tree')
     expect(container.querySelector('[role="status"]')?.textContent).toContain('Backend offline')
     expect(container.querySelector('[aria-label="Skill tree canvas"]')?.textContent).toContain('No graph loaded')
@@ -84,7 +86,7 @@ describe('AURA CodeViz foundation', () => {
       drawer.open = true
       drawer.dispatchEvent(new Event('toggle'))
     })
-    expect(drawer?.textContent).toContain(HardwarePanel ? 'No execution' : 'Hardware unavailable')
+    expect(drawer?.textContent).toContain(HardwarePanel ? 'Run the sandbox to inspect' : 'Hardware unavailable')
   })
 
   it('recovers from an offline startup after Retry connection', async () => {

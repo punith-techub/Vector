@@ -42,7 +42,17 @@ export interface HardwareProps {
 }
 
 const files = import.meta.glob<Record<string, unknown>>('./{editor,ai,hardware}/*.tsx', { eager: true })
-const sessions = import.meta.glob<{ useAiSession: { getState: () => { clearChat: () => void } } }>(
+interface AiSessionState {
+  pending: boolean
+  groupsPending: boolean
+  advicePending: boolean
+  clearChat: () => void
+}
+interface AiSessionStore {
+  getState: () => AiSessionState
+  subscribe: (listener: (state: AiSessionState) => void) => () => void
+}
+const sessions = import.meta.glob<{ useAiSession: AiSessionStore }>(
   './ai/aiSessionStore.ts', { eager: true },
 )
 
@@ -64,6 +74,23 @@ export async function flushMountedEditor() {
   await editor.flushPendingEdits()
 }
 
+export function resetAssistantConversation(session?: AiSessionStore) {
+  if (!session) return
+  session.getState().clearChat()
+  const pending = (state: AiSessionState) => state.pending || state.groupsPending || state.advicePending
+  if (!pending(session.getState())) return
+  // The published module has a global session and no cancellation API. Keep
+  // the next workspace's panels unmounted until all previous writes finish.
+  return new Promise<void>((resolve) => {
+    const unsubscribe = session.subscribe((state) => {
+      if (pending(state)) return
+      unsubscribe()
+      state.clearChat()
+      resolve()
+    })
+  })
+}
+
 export function clearAssistantConversation() {
-  sessions['./ai/aiSessionStore.ts']?.useAiSession.getState().clearChat()
+  return resetAssistantConversation(sessions['./ai/aiSessionStore.ts']?.useAiSession)
 }

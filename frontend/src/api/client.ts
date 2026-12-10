@@ -188,7 +188,7 @@ async function request(path: string, options: Request = {}): Promise<unknown> {
       const name = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(disposition)
       const supplied = name?.[1] ?? name?.[2] ?? ''
       const filename = /^[\w.-]+$/.test(supplied) && supplied.toLowerCase().endsWith('.' + download)
-        ? supplied : 'aura-codeviz-report.' + download
+        ? supplied : 'vector-report.' + download
       return { blob: await response.blob(), filename }
     }
     try {

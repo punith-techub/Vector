@@ -1,4 +1,6 @@
-# AURA CodeViz workbench
+# Vector
+
+Interactive Code Intelligence. Built by Team AURA.
 
 Use Node 24 LTS, or a version in the range declared in `package.json`.
 From this directory, run `npm.cmd ci` and `npm.cmd run dev`. Open http://127.0.0.1:5173.
@@ -25,8 +27,9 @@ playback and source navigation without inventing graph transitions.
 The HTTP client supports health, presets, analyze and execute, with typed
 cancellation, timeout, validation, status and decode errors. It also prepares
 typed calls for the published fallback impact route and attachment export.
-The workbench keeps its existing client SVG and PNG downloads. The live backend
-report download still needs integration verification.
+SVG and PNG capture the current graph viewport. Interactive HTML includes the
+analyzed graph, current source, and an optional completed trace. Use it locally
+until the backend export route is hardened for direct public callers.
 
 ## Execution lifecycle and isolation
 
@@ -45,9 +48,8 @@ Failed or timed-out runs cannot replace a successful baseline.
 
 The current runner may fall back to a host subprocess even when a request specifies
 `mode: "docker"`. Edited source stays disabled until the backend guarantees
-Docker-only execution and fails closed. Trusted Python presets require Docker to
-be advertised by the health endpoint. Trusted C presets use the C VM. CPU state
-is simulated.
+Docker-only execution and fails closed. Python and auto-run are gated. Published
+C presets use the C VM. CPU state is simulated.
 
 HTTP is the default execution transport. The WebSocket option uses the published
 direct ExecuteRequest and `started`, `trace_step`, `complete`, and `error`
@@ -95,3 +97,39 @@ The playback benchmark uses deterministic, test-only recordings of 1, 25, 100,
 and 400 steps. Run it with
 `npm.cmd test -- --run src/__tests__/playback_clock.test.ts --disableConsoleIntercept`.
 It measures clock and cursor bookkeeping with a virtual timer, excluding paint.
+
+## Evaluation walkthrough
+
+1. Open **Binary Search Lab**, inspect the graph, and change a target in Input Lab.
+   Python execution requires the team's fail-closed sandbox fix.
+2. Open **C Dynamic Memory Lab**, choose **Statements**, run the published sample,
+   and seek in Hardware. Addresses refer to the virtual heap. Its CPU stages,
+   registers, and flags are simulated.
+3. Open **Customer Order Transaction Mini-App**. Expand the graph, open the
+   pricing module in Source, and inspect upstream and downstream relationships.
+   Ask the Assistant to explain the transaction workflow and follow its citations.
+4. Open **Enterprise Multi-Lang Samples** for Java, COBOL, and FORTRAN analysis.
+   Use **Analyze source** to paste a separate source sample. Pasted workspaces
+   support analysis and export.
+5. Save `vector-viewport.svg`, `vector-viewport.png`, and the Interactive HTML
+   report. Zoom and pan before taking a viewport snapshot, or open the HTML to
+   explore the analyzed graph and source independently.
+
+### Local troubleshooting
+
+- **Backend offline** — Start the combined verification gateway on port 8000
+  and use **Retry presets**. The frontend defaults to port 5173.
+- **Docker unavailable** — Use static analysis or the published C VM demo.
+  Keep Python, edited-source execution, and Auto-run gated.
+- **Gemini key absent** — The loopback demo uses deterministic, source-linked
+  AI answers. `GEMINI_API_KEY` is a backend-only optional setting.
+- **Parser unavailable** — Install the combined backend's
+  `backend/requirements.txt` into its Python environment, restart, and check
+  the analyzer route and graph warnings.
+- **WebSocket unavailable** — Check the same-origin `/api/ws` proxy upgrade.
+  Choose HTTP before starting a separate run of the published C preset.
+- **Monaco unavailable** — Check the editor asset request in the browser and
+  retry with the editor asset host reachable. The graph and static report
+  remain available independently of Monaco.
+- **Export unavailable** — For SVG or PNG, fit the graph and retry. For HTML,
+  apply pending inputs, ensure analysis succeeded, and check the local export route.

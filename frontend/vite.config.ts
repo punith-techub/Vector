@@ -10,7 +10,7 @@ const apiProxy: ProxyOptions = {
     proxy.on('error', (_error, _request, response) => {
       if (!('writeHead' in response) || response.headersSent || response.destroyed) return
       response.writeHead(503, { 'Content-Type': 'application/json' })
-      response.end(JSON.stringify({ detail: 'AURA backend unavailable' }))
+      response.end(JSON.stringify({ detail: 'Vector backend unavailable' }))
     })
   },
 }
@@ -18,7 +18,7 @@ const apiProxy: ProxyOptions = {
 export default defineConfig({
   plugins: [react()],
   build: {
-    rollupOptions: { output: { manualChunks: { 'graph-layout': ['dagre'] } } },
+    rollupOptions: { output: { manualChunks: { 'graph-layout': ['dagre'], 'graph-renderer': ['@xyflow/react'] } } },
   },
   server: {
     host: '127.0.0.1',

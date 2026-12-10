@@ -53,6 +53,7 @@ type State = {
 type Workspace = State & {
   connect: () => Promise<void>
   loadPreset: (id: string) => Promise<void>
+  loadSource: (file: CodeFile & { language: Preset['language'] }) => Promise<void>
   setInput: (key: string, value: unknown) => void
   replaceInputs: (inputs: Inputs) => void
   setInputDraftPending: (presetId: string, pending: boolean) => void
@@ -207,6 +208,24 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
     return state.files.some((file) => file.path === path) ? path ?? state.activeFile : state.activeFile
   }
 
+  async function activatePreset(preset: Preset) {
+    const state = get()
+    stopAnalysis()
+    stopExecution()
+    lastSuccess = undefined
+    priorSource = undefined
+    const originalFiles = structuredClone(preset.files)
+    set({
+      ...emptyExecution, playbackEpoch: state.playbackEpoch + 1, preset, originalFiles, files: structuredClone(originalFiles),
+      activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), inputDraftPending: false,
+      graph: null, graphInitialized: false,
+      selectedNodeId: null, expandedNodeIds: new Set(), edited: false, traceStale: false,
+      analyzing: false, analysisPending: false, running: false, analysisError: null,
+      workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1,
+    })
+    await get().analyze()
+  }
+
   return {
     ...initialState(),
     async connect() {
@@ -233,23 +252,17 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       }
     },
     async loadPreset(id) {
-      const state = get()
-      const preset = state.presets.find((item) => item.id === id)
-      if (!preset) return
-      stopAnalysis()
-      stopExecution()
-      lastSuccess = undefined
-      priorSource = undefined
-      const originalFiles = structuredClone(preset.files)
-      set({
-        ...emptyExecution, playbackEpoch: state.playbackEpoch + 1, preset, originalFiles, files: structuredClone(originalFiles),
-        activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), inputDraftPending: false,
-        graph: null, graphInitialized: false,
-        selectedNodeId: null, expandedNodeIds: new Set(), edited: false, traceStale: false,
-        analyzing: false, analysisPending: false, running: false, analysisError: null,
-        workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1,
+      const preset = get().presets.find((item) => item.id === id)
+      if (preset) await activatePreset(preset)
+    },
+    loadSource(file) {
+      return activatePreset({
+        id: 'custom-source:' + (get().workspaceRevision + 1),
+        title: file.path, category: 'Custom source', language: file.language,
+        entry_file: file.path, files: [file], default_inputs: {},
+        input_schema: { kind: 'analysis_only', executable: false, fields: [] },
+        description: 'Pasted source for static analysis.',
       })
-      await get().analyze()
     },
     setInput(key, value) { get().replaceInputs({ ...get().inputs, [key]: value }) },
     setInputDraftPending(presetId, pending) {
