@@ -4,10 +4,15 @@
  * App.tsx remounts the Inspector panel on every tab switch (PanelBoundary key={tab}),
  * so chat history, AI group names and bottleneck advice live here instead of in
  * component state. Requests keep running across tab switches and land here.
+ *
+ * Every AI request is scoped: it records the workspace and source revision it was asked in.
+ * Switching workspace (preset load, source import, reset) aborts in-flight requests and wipes
+ * the session; a reply whose source changed while it was in flight is discarded with a note,
+ * because its citations point at lines that may have moved. Runs/playback never reset it.
  */
 import { create } from 'zustand'
 import type { AIMode, Citation } from '../../../../contracts/types'
-import { subscribeWorkspaceSessionReset } from '../editor/workspaceBridge'
+import { readWorkspaceScope, subscribeWorkspaceSwitch, type WorkspaceScope } from '../editor/workspaceBridge'
 import type { BottleneckAdviceResponse, GroupResponse } from './aiApi'
 
 export interface ChatMessage {
@@ -45,12 +50,40 @@ function abortInFlightRequests() {
   activeControllers.clear()
 }
 
-export function startAiRequest(): { revision: number; signal: AbortSignal; finish: () => void } {
+export const STALE_SOURCE_NOTE =
+  'The code changed while I was answering, so that reply was discarded. Ask again for an answer about the current code.'
+
+/** 'current': show it. 'source-changed': discard with a note. 'cancelled': drop silently. */
+export type AiRequestStatus = 'current' | 'source-changed' | 'cancelled'
+
+export interface AiRequest {
+  revision: number
+  scope: WorkspaceScope
+  signal: AbortSignal
+  status: () => AiRequestStatus
+  /** True while this request still belongs to the live session (it may reset its pending flag). */
+  ownsSession: () => boolean
+  finish: () => void
+}
+
+export function startAiRequest(): AiRequest {
   const controller = new AbortController()
   activeControllers.add(controller)
+  const revision = useAiSession.getState().revision
+  const scope = readWorkspaceScope()
+  const ownsSession = () => useAiSession.getState().revision === revision
   return {
-    revision: useAiSession.getState().revision,
+    revision,
+    scope,
     signal: controller.signal,
+    ownsSession,
+    status: () => {
+      if (controller.signal.aborted || !ownsSession()) return 'cancelled'
+      const live = readWorkspaceScope()
+      if (live.workspaceKey !== scope.workspaceKey) return 'cancelled'
+      if (live.sourceRevision !== scope.sourceRevision) return 'source-changed'
+      return 'current'
+    },
     finish: () => {
       activeControllers.delete(controller)
     },
@@ -98,6 +131,6 @@ export const useAiSession = create<AiSession>((set) => ({
   },
 }))
 
-subscribeWorkspaceSessionReset(() => {
+subscribeWorkspaceSwitch(() => {
   useAiSession.getState().clearChat()
 })

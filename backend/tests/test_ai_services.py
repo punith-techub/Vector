@@ -19,7 +19,9 @@ from app.ai.context_packer import (  # noqa: E402
     DEFAULT_MAX_CHARS,
     GROUNDING_RULE,
     MAX_SNIPPET_LINES,
+    language_scope,
     pack_context,
+    question_languages,
     serialize_context,
     validate_citations,
 )
@@ -37,7 +39,9 @@ from contracts.schemas import (  # noqa: E402
     AIChatResponse,
     CodeGraphResponse,
     ExecutionTraceResponse,
+    GraphEdge,
     GraphNode,
+    ImpactEntry,
 )
 
 client = TestClient(app)
@@ -459,3 +463,101 @@ def test_gemini_client_without_key_raises_unavailable() -> None:
     assert gemini_client.is_configured() is False
     with pytest.raises(gemini_client.GeminiUnavailable):
         gemini_client.generate_json("system", "prompt")
+
+
+# ---------------------------------------------------------------------------
+# Language-scoped relevance (regression: "the COBOL program" answered with matrix.f90
+# because Fortran nodes are labelled "PROGRAM MATRIX_KERNEL").
+# ---------------------------------------------------------------------------
+
+
+def _mixed_language_graph() -> CodeGraphResponse:
+    """COBOL + Fortran where the *Fortran* node has the stronger name match for the question."""
+    nodes = [
+        GraphNode(id="pay.cob", label="pay.cob", kind="module", file_path="pay.cob", start_line=1, end_line=20),
+        GraphNode(id="pay.MAIN", label="MAIN-PARAGRAPH", kind="function", file_path="pay.cob",
+                  start_line=5, end_line=12, parent_id="pay.cob"),
+        GraphNode(id="ext:LEDGER", label="External: LEDGER", kind="external", file_path="pay.cob",
+                  start_line=9, end_line=9),
+        GraphNode(id="report.f90", label="report.f90", kind="module", file_path="report.f90", start_line=1, end_line=30),
+        GraphNode(id="report.PAYROLL_REPORT", label="PROGRAM PAYROLL_REPORT", kind="function",
+                  file_path="report.f90", start_line=1, end_line=30, parent_id="report.f90"),
+    ]
+    edges = [
+        GraphEdge(id="e1", source="pay.cob", target="pay.MAIN", kind="calls"),
+        GraphEdge(id="e2", source="pay.MAIN", target="ext:LEDGER", kind="calls"),
+        GraphEdge(id="e3", source="report.f90", target="report.PAYROLL_REPORT", kind="calls"),
+    ]
+    impact = {
+        "pay.cob": ImpactEntry(upstream=[], downstream=["pay.MAIN", "ext:LEDGER"]),
+        "pay.MAIN": ImpactEntry(upstream=["pay.cob"], downstream=["ext:LEDGER"]),
+        "report.PAYROLL_REPORT": ImpactEntry(upstream=["report.f90"], downstream=[]),
+    }
+    return CodeGraphResponse(project_id="mixed", language="multi", root_node_id="pay.cob",
+                             nodes=nodes, edges=edges, groups=[], impact_map=impact)
+
+
+def test_question_languages_detection() -> None:
+    assert question_languages("What are the dependencies of the COBOL program?") == ["cobol"]
+    assert question_languages("Compare the fortran kernel with the Java service") == ["fortran", "java"]
+    assert question_languages("Why does the C program leak memory?") == ["c"]
+    assert question_languages("What is plan c for this?") == []  # a bare letter is not a language
+    assert question_languages("What breaks in main.c?") == []  # a file name, matched by name instead
+    assert question_languages("Explain customer-transaction flow") == []
+
+
+def test_named_language_outranks_a_stronger_name_match_in_another_language() -> None:
+    graph = _mixed_language_graph()
+    resp = client.post("/api/ai/chat", json={"question": "What does the COBOL payroll program depend on?",
+                                             "graph": graph.model_dump()})
+    body = resp.json()
+    assert "report.f90" not in body["answer"]
+    assert {c["file_path"] for c in body["citations"]} == {"pay.cob"}
+    assert "LEDGER" in body["answer"]
+
+
+def test_language_scope_is_not_cobol_specific() -> None:
+    graph = _analyze_preset("enterprise-multilang")
+    resp = client.post("/api/ai/chat", json={"question": "What are the dependencies of the Fortran program?",
+                                             "graph": graph.model_dump()})
+    body = resp.json()
+    assert body["citations"]
+    assert {c["file_path"] for c in body["citations"]} == {"matrix.f90"}
+    _assert_citations_grounded(body["citations"], graph)
+
+
+def test_unknown_language_in_graph_does_not_hide_other_files() -> None:
+    graph = SAMPLE_ORDER_APP_GRAPH  # python only
+    assert language_scope(graph, "Which COBOL modules depend on pricing?") == set()
+    resp = client.post("/api/ai/chat", json={"question": "Which COBOL modules depend on pricing?",
+                                             "graph": graph.model_dump()})
+    assert "api.py" in resp.json()["answer"]
+
+
+def test_packed_context_keeps_named_language_under_tight_budget() -> None:
+    graph = _analyze_preset("enterprise-multilang")
+    ctx = pack_context(graph, None, None, "What does the cobol program rely on?", max_chars=1500)
+    packed_files = {n["file"] for n in ctx["nodes"]}
+    assert "payroll.cob" in packed_files
+    assert len(serialize_context(ctx)) <= 1500
+
+
+def test_gemini_citations_outside_named_language_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _analyze_preset("enterprise-multilang")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    payroll = next(n for n in graph.nodes if n.file_path == "payroll.cob" and n.kind == "module")
+    kernel = next(n for n in graph.nodes if n.file_path == "matrix.f90" and n.kind == "function")
+    replies = {
+        "mixed": [
+            {"file_path": "matrix.f90", "line": kernel.start_line, "node_id": kernel.id},
+            {"file_path": "payroll.cob", "line": payroll.start_line, "node_id": payroll.id},
+        ],
+        "wrong_only": [{"file_path": "matrix.f90", "line": kernel.start_line, "node_id": kernel.id}],
+    }
+    for case, citations in replies.items():
+        monkeypatch.setattr(gemini_client, "generate_json",
+                            lambda system, prompt, c=citations: {"answer": "It calls AUDITLOG.", "citations": c})
+        body = client.post("/api/ai/chat", json={"question": "What does the COBOL program rely on?",
+                                                 "graph": graph.model_dump()}).json()
+        assert {c["file_path"] for c in body["citations"]} == {"payroll.cob"}, case
+        assert body["ai_mode"] == ("gemini" if case == "mixed" else "deterministic_fallback"), case
