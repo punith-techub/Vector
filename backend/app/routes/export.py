@@ -44,7 +44,13 @@ def _safe_filename(title: str, ext: str) -> str:
 
 def _json_for_script(obj: object) -> str:
     raw = json.dumps(obj, ensure_ascii=False)
-    return raw.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return (
+        raw.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 def _render_fallback_svg(graph: CodeGraphResponse) -> str:
@@ -362,10 +368,11 @@ def build_interactive_html(req: ExportRequest) -> str:
     const pillsHost = document.getElementById('node-pills');
     (REPORT.graph.nodes || []).forEach(n => {{
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'pill mono';
       btn.dataset.nodeId = n.id;
       btn.textContent = n.label;
-      btn.onclick = () => selectNode(n.id);
+      btn.addEventListener('click', () => selectNode(n.id));
       pillsHost.appendChild(btn);
     }});
 

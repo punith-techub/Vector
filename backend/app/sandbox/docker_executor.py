@@ -184,6 +184,12 @@ def execute_python_docker(
     with tempfile.TemporaryDirectory(prefix="vector_docker_") as tmpdir:
         harness_path = Path(tmpdir) / "_vector_harness.py"
         harness_path.write_text(HARNESS_SCRIPT, encoding="utf-8")
+        # Ensure non-root container user (1001:1001) can traverse and read /workspace:ro on POSIX hosts.
+        try:
+            os.chmod(tmpdir, 0o755)
+            os.chmod(harness_path, 0o644)
+        except OSError:
+            pass
 
         cmd = build_docker_run_command(container_name, tmpdir, target_image)
         try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -839,7 +840,7 @@ def test_export_hardens_unsafe_svg_and_inline_impact_ids_and_preserves_branding(
     )
 
     malicious_svg = (
-        '<svg onload="alert(1)"><script>alert(2)</script>'
+        '<svg onload="alert(1)" onmouseover="alert(9)"><script>alert(2)</script>'
         '<foreignObject><iframe src="javascript:alert(3)"></iframe></foreignObject></svg>'
     )
     html_resp = client.post(
@@ -859,13 +860,17 @@ def test_export_hardens_unsafe_svg_and_inline_impact_ids_and_preserves_branding(
     # Caller-supplied unsafe SVG is never embedded; server-generated SVG graph renders instead.
     assert 'id="vector-graph-svg"' in body
     assert 'onload="alert(1)"' not in body
+    assert 'onmouseover="alert(9)"' not in body
     assert "alert(2)" not in body
     assert "<foreignObject" not in body
     assert "javascript:alert(3)" not in body
 
-    # Inline event handlers are never constructed around impact IDs or trace controls.
-    assert "onclick=" not in body
-    assert "oninput=" not in body
+    # Inline event handler attributes never appear anywhere in exported HTML or template markup,
+    # and JSON payload string literals escape angle brackets cleanly.
+    body_without_payload = re.sub(r"const REPORT = .*;\r?\n", "", body, count=1)
+    assert re.search(r"\bon[a-z]+\s*=", body_without_payload, re.IGNORECASE) is None
+    assert "<img src=x" not in body
+    assert "\\u003cimg src=x" in body
     assert "renderImpactList" in body
 
     # Final product branding is Vector while preserving Team AURA attribution.
