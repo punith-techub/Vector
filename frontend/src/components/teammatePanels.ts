@@ -39,6 +39,7 @@ export interface BottleneckProps {
 }
 export interface HardwareProps {
   trace: Trace
+  steps?: TraceStep[]
   currentStepIndex: number
   onSelectStep: (index: number) => void
   onJumpToNode: Jump
