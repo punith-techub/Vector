@@ -20,6 +20,8 @@ export interface EditorProps {
   onEditCode: Edit
   onCursorSelectNode: Jump
   onRunSandbox: () => Promise<void>
+  canRunSandbox?: boolean
+  runDisabledReason?: string | null
 }
 export interface AssistantProps {
   graph: Graph
@@ -36,6 +38,7 @@ export interface BottleneckProps {
 }
 export interface HardwareProps {
   trace: Trace
+  steps?: TraceStep[]
   currentStepIndex: number
   onSelectStep: (index: number) => void
   onJumpToNode: Jump

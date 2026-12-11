@@ -3,7 +3,7 @@ import {
   Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, GitBranch,
   Network, Play, Sparkles, SquareTerminal,
 } from 'lucide-react'
-import { selectEditorStep, useWorkspaceStore } from './store/useWorkspaceStore'
+import { selectEditorStep, selectSteps, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
 import { InputTweakerPanel } from './components/controls/InputTweakerPanel'
 import { PresetSelector } from './components/controls/PresetSelector'
@@ -53,6 +53,7 @@ export default function App() {
     files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, navigateToStep,
     editFile, setActiveFile, loadPreset, loadSource, originalFiles,
     cancelExecution, cancelAnalysis, analysisError, executionError, traceStale } = workspace
+  const hardwareSteps = useWorkspaceStore(selectSteps)
   const [tab, setTab] = useState<Tab>('source')
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -73,7 +74,7 @@ export default function App() {
   const backendReady = connection === 'connected' || connection === 'degraded'
   const hasGraph = Boolean(graph?.nodes.length)
   const runReason = executionRestriction(workspace)
-  const canRun = backendReady && !runReason && !running && !analyzing && !analysisPending
+  const canRun = backendReady && !runReason && !running && !analyzing
   const activeStep = selectEditorStep(workspace)
   const selectedNode = graph?.nodes.find((node) => node.id === selectedNodeId) ?? null
   const connectionLabel = { checking: 'Connecting', connected: 'Backend connected',
@@ -121,6 +122,8 @@ export default function App() {
     }
   }
 
+  const editorRunDisabledReason = runReason ?? (!backendReady ? connectionLabel :
+    running ? 'Execution is in progress.' : analyzing ? 'Wait for source analysis to finish.' : null)
   const sourcePanel = SourcePanel ? <>{preset && runReason && <p className="editor-run-status" role="status">{runReason}</p>}
     <SourcePanel files={files} originalFiles={originalFiles} activeFile={activeFile}
     selectedNode={activeStep || analyzing || analysisPending ? null : selectedNode} activeStep={activeStep}
@@ -130,6 +133,7 @@ export default function App() {
       const state = useWorkspaceStore.getState()
       if (!state.analyzing && !state.analysisPending && !state.followExecution) state.selectNode(id)
     }}
+    canRunSandbox={canRun} runDisabledReason={editorRunDisabledReason}
     onRunSandbox={runCurrent} /></> : <UnavailablePanel title="Source" />
   const assistantPanel = AssistantPanel ? <AssistantPanel graph={analyzing || analysisPending ? null : graph}
     trace={traceStale ? null : trace} selectedNodeId={selectedNode?.id ?? null} onJumpToNode={jumpToSource}
@@ -218,7 +222,7 @@ export default function App() {
             <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>Tracked RAM &amp; simulated CPU</small><ChevronDown size={16} /></summary>
             {hardwareOpen && <div className="hardware-body">
               <PanelBoundary title="Hardware">
-                {HardwarePanel ? <HardwarePanel trace={trace} currentStepIndex={currentStepIndex}
+                {HardwarePanel ? <HardwarePanel trace={trace} steps={hardwareSteps} currentStepIndex={currentStepIndex}
                   onSelectStep={navigateToStep} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Hardware" />}
               </PanelBoundary>
             </div>}
