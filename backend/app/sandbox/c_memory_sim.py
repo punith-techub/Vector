@@ -307,6 +307,7 @@ class _VarSlot:
     is_pointer: bool = False
     is_array: bool = False
     stack_addr: str = "0x7ff100"
+    freed_addr: Optional[int] = None
 
 
 @dataclass
@@ -508,6 +509,7 @@ class CMemoryVM:
                     frame.slots[ptr_id] = slot
                 else:
                     slot.value = addr
+                    slot.freed_addr = None
                 self._emit_step(
                     file_path,
                     line,
@@ -534,6 +536,7 @@ class CMemoryVM:
                     frame.slots[ptr_id] = slot
                 else:
                     slot.value = addr
+                    slot.freed_addr = None
                 self._emit_step(
                     file_path,
                     line,
@@ -547,6 +550,10 @@ class CMemoryVM:
             elif op == "realloc":
                 nbytes = int(op_obj.get("bytes", 128))
                 slot = frame.slots.get(ptr_id)
+                if slot is not None and slot.freed_addr is not None:
+                    raise _CSimError(
+                        f"Invalid realloc(): '{ptr_id}' was already freed (0x{slot.freed_addr:04x})"
+                    )
                 old_addr = int(slot.value) if (slot and isinstance(slot.value, int)) else 0
                 new_addr, moved = self.heap.realloc(old_addr, nbytes, ptr_id, len(self.steps))
                 if slot is None:
@@ -560,6 +567,7 @@ class CMemoryVM:
                     frame.slots[ptr_id] = slot
                 else:
                     slot.value = new_addr
+                    slot.freed_addr = None
                 note = f"moved -> 0x{new_addr:04x}" if moved else f"grew in-place at 0x{new_addr:04x}"
                 self._emit_step(
                     file_path,
@@ -573,10 +581,16 @@ class CMemoryVM:
                 )
             elif op == "free":
                 slot = frame.slots.get(ptr_id)
-                old_addr = int(slot.value) if (slot and isinstance(slot.value, int)) else 0
+                if slot is None:
+                    raise _CSimError(f"Invalid free(): pointer '{ptr_id}' was never allocated")
+                if slot.freed_addr is not None:
+                    raise _CSimError(
+                        f"Double free detected on '{ptr_id}' (already freed 0x{slot.freed_addr:04x})"
+                    )
+                old_addr = int(slot.value) if isinstance(slot.value, int) else 0
                 self.heap.free(old_addr)
-                if slot is not None:
-                    slot.value = 0
+                slot.freed_addr = old_addr if old_addr >= HEAP_BASE_ADDR else None
+                slot.value = 0
                 frag = self.heap.fragmentation_pct()
                 self._emit_step(
                     file_path,
@@ -804,6 +818,7 @@ class CMemoryVM:
                     raise _CSimError(f"Undefined assignment target '{name}'")
                 if op == "=":
                     slot.value = rval
+                    slot.freed_addr = None
                 elif op == "+=":
                     slot.value += rval
                 elif op == "-=":
@@ -856,6 +871,7 @@ class CMemoryVM:
             addr = self.heap.malloc(target_hint, size_val, len(self.steps))
             if self.frames and target_hint in self.frames[-1].slots:
                 self.frames[-1].slots[target_hint].value = addr
+                self.frames[-1].slots[target_hint].freed_addr = None
             self._emit_step(
                 file_path,
                 line,
@@ -874,6 +890,7 @@ class CMemoryVM:
             addr = self.heap.calloc(target_hint, cnt, esz, len(self.steps))
             if self.frames and target_hint in self.frames[-1].slots:
                 self.frames[-1].slots[target_hint].value = addr
+                self.frames[-1].slots[target_hint].freed_addr = None
             self._emit_step(
                 file_path,
                 line,
@@ -888,12 +905,17 @@ class CMemoryVM:
 
         if fn_name == "realloc":
             ptr_name = _node_text(raw, arg_nodes[0]) if arg_nodes else target_hint
+            slot = self._lookup_slot(ptr_name)
+            if slot is not None and slot.freed_addr is not None:
+                raise _CSimError(
+                    f"Invalid realloc(): '{ptr_name}' was already freed (0x{slot.freed_addr:04x})"
+                )
             old_addr = int(self._eval_expr(file_path, raw, arg_nodes[0], target_hint=ptr_name)) if arg_nodes else 0
             new_sz = int(self._eval_expr(file_path, raw, arg_nodes[1], target_hint=ptr_name)) if len(arg_nodes) >= 2 else 8
             new_addr, moved = self.heap.realloc(old_addr, new_sz, ptr_name, len(self.steps))
-            slot = self._lookup_slot(ptr_name)
             if slot is not None:
                 slot.value = new_addr
+                slot.freed_addr = None
             note = f"moved -> 0x{new_addr:04x}" if moved else f"grew in-place at 0x{new_addr:04x}"
             self._emit_step(
                 file_path,
@@ -909,10 +931,15 @@ class CMemoryVM:
 
         if fn_name == "free":
             ptr_name = _node_text(raw, arg_nodes[0]) if arg_nodes else "ptr"
+            slot = self._lookup_slot(ptr_name)
+            if slot is not None and slot.freed_addr is not None:
+                raise _CSimError(
+                    f"Double free detected on '{ptr_name}' (already freed 0x{slot.freed_addr:04x})"
+                )
             addr = int(self._eval_expr(file_path, raw, arg_nodes[0], target_hint=ptr_name)) if arg_nodes else 0
             self.heap.free(addr)
-            slot = self._lookup_slot(ptr_name)
             if slot is not None and slot.is_pointer:
+                slot.freed_addr = addr if addr >= HEAP_BASE_ADDR else None
                 slot.value = 0
             frag = self.heap.fragmentation_pct()
             self._emit_step(

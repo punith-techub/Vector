@@ -28,6 +28,12 @@ except Exception:  # pragma: no cover
     _TSParser = None  # type: ignore
 
 
+_SQL_LITERAL_RE = re.compile(
+    r"\b(?:INSERT\s+INTO|SELECT\s+.+\s+FROM|UPDATE\s+.+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 class JavaAdapter(BaseLanguageAdapter):
     """Exact Java AST/CFG extractor backed by tree-sitter-java."""
 
@@ -217,6 +223,7 @@ class JavaAdapter(BaseLanguageAdapter):
                     last_id = walk(ch, parent_id, enclosing_fn, last_id)
 
                 else:
+                    matched_sql_stmt = False
                     for inv in _collect_java_calls(ch):
                         name_n = inv.child_by_field_name("name")
                         mname = txt(name_n) if name_n else ""
@@ -245,6 +252,7 @@ class JavaAdapter(BaseLanguageAdapter):
                             last_id = call_id
                         parsed.pending_calls.append(PendingCall(call_id, mname, enclosing_fn))
                         if is_db_sink_name(inv_txt):
+                            matched_sql_stmt = True
                             ext_id = make_node_id(path, "external", name=f"{parsed.module_stem}_db")
                             add_node(
                                 GraphNode(
@@ -261,6 +269,48 @@ class JavaAdapter(BaseLanguageAdapter):
                                 )
                             )
                             add_edge(call_id, ext_id, "uses_db", "JDBC/SQL")
+                            if enclosing_fn:
+                                add_edge(enclosing_fn, ext_id, "uses_db", "JDBC/SQL")
+
+                    if not matched_sql_stmt and ctype in ("local_variable_declaration", "expression_statement", "field_declaration"):
+                        stmt_txt = txt(ch).strip()
+                        if _SQL_LITERAL_RE.search(stmt_txt):
+                            stmt_id = make_node_id(path, "statement", start_line=s_ln)
+                            add_node(
+                                GraphNode(
+                                    id=stmt_id,
+                                    label=stmt_txt[:44],
+                                    kind="statement",
+                                    file_path=path,
+                                    start_line=s_ln,
+                                    end_line=e_ln,
+                                    parent_id=parent_id,
+                                    complexity=1,
+                                    summary=f"Java SQL query: {stmt_txt[:80]}",
+                                    code_snippet=make_snippet(lines, s_ln, e_ln),
+                                )
+                            )
+                            if last_id:
+                                add_edge(last_id, stmt_id, "data_flow", "sql")
+                            last_id = stmt_id
+                            ext_id = make_node_id(path, "external", name=f"{parsed.module_stem}_db")
+                            add_node(
+                                GraphNode(
+                                    id=ext_id,
+                                    label="DB Sink (SQL)",
+                                    kind="external",
+                                    file_path=path,
+                                    start_line=s_ln,
+                                    end_line=e_ln,
+                                    parent_id=enclosing_fn or parent_id,
+                                    complexity=1,
+                                    summary=f"Java SQL statement: {stmt_txt[:80]}",
+                                    code_snippet=make_snippet(lines, s_ln, e_ln),
+                                )
+                            )
+                            add_edge(stmt_id, ext_id, "uses_db", "JDBC/SQL")
+                            if enclosing_fn:
+                                add_edge(enclosing_fn, ext_id, "uses_db", "JDBC/SQL")
 
             return last_id
 

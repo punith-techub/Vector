@@ -103,6 +103,8 @@ class FortranAdapter(BaseLanguageAdapter):
         def walk(ts_node: Any, parent_id: str, enclosing_fn: Optional[str], prev_id: Optional[str]) -> Optional[str]:
             last_id = prev_id
             for ch in ts_node.children:
+                if not ch.is_named:
+                    continue
                 ctype = ch.type
                 s_ln = ch.start_point[0] + 1
                 e_ln = max(s_ln, ch.end_point[0] + 1)

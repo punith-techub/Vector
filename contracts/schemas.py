@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import PurePosixPath
 from typing import Any, Literal, Optional, Sequence, Union
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 LanguageName = Literal["python", "c", "java", "cobol", "fortran"]
 ExecutableLanguage = Literal["python", "c"]
@@ -73,17 +75,57 @@ PresetSchemaKind = Literal[
 # ---------------------------------------------------------------------------
 
 
+MAX_FILES_PER_REQUEST = 32
+MAX_FILE_CONTENT_CHARS = 200_000
+MAX_FILE_PATH_CHARS = 260
+MAX_INPUTS_JSON_BYTES = 256 * 1024
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _validate_safe_rel_path(value: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Path must be a string")
+    raw = value.strip()
+    if not raw:
+        if allow_empty:
+            return ""
+        raise ValueError("File path cannot be empty")
+    if "\x00" in raw:
+        raise ValueError("File path cannot contain null bytes")
+    if len(raw) > MAX_FILE_PATH_CHARS:
+        raise ValueError(f"File path exceeds {MAX_FILE_PATH_CHARS} characters")
+    if raw.startswith(("/", "\\")) or _WINDOWS_DRIVE_RE.match(raw):
+        raise ValueError("Absolute file paths are not allowed")
+    normalized = raw.replace("\\", "/")
+    parts = PurePosixPath(normalized).parts
+    if not parts or ".." in parts or any(part in ("", "/") for part in parts):
+        raise ValueError("Path traversal segments are not allowed")
+    return raw
+
+
 class CodeFile(BaseModel):
-    path: str
-    content: str
+    path: str = Field(..., min_length=1, max_length=MAX_FILE_PATH_CHARS)
+    content: str = Field(..., max_length=MAX_FILE_CONTENT_CHARS)
     language: Optional[LanguageName] = None
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, v: str) -> str:
+        return _validate_safe_rel_path(v, allow_empty=False)
 
 
 class AnalyzeRequest(BaseModel):
-    files: list[CodeFile]
+    files: list[CodeFile] = Field(..., max_length=MAX_FILES_PER_REQUEST)
     entry_file: Optional[str] = None
     language: str = "auto"
     abstraction_level: AbstractionLevel = 2
+
+    @field_validator("entry_file")
+    @classmethod
+    def _validate_entry_file(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _validate_safe_rel_path(v, allow_empty=True) or None
 
 
 class GraphNode(BaseModel):
@@ -134,13 +176,26 @@ class CodeGraphResponse(BaseModel):
 
 class ExecuteRequest(BaseModel):
     language: ExecutableLanguage
-    files: list[CodeFile]
+    files: list[CodeFile] = Field(..., max_length=MAX_FILES_PER_REQUEST)
     entry_file: str = ""
     inputs: dict[str, Any] = Field(default_factory=dict)
     max_steps: int = Field(default=400, ge=1, le=5000)
     mode: ExecutionModeRequest = "auto"
     # Optional frontend-provided graph nodes so execution stays ID-locked even if code was edited.
     graph_nodes: Optional[list[GraphNode]] = None
+
+    @field_validator("entry_file")
+    @classmethod
+    def _validate_entry_file(cls, v: str) -> str:
+        return _validate_safe_rel_path(v, allow_empty=True)
+
+    @field_validator("inputs")
+    @classmethod
+    def _validate_inputs_size(cls, v: dict[str, Any]) -> dict[str, Any]:
+        encoded = json.dumps(v).encode("utf-8")
+        if len(encoded) > MAX_INPUTS_JSON_BYTES:
+            raise ValueError(f"Execution inputs exceed {MAX_INPUTS_JSON_BYTES} bytes limit")
+        return v
 
 
 class StackVariable(BaseModel):
@@ -220,7 +275,7 @@ class ExecutionTraceResponse(BaseModel):
 
 
 class AIChatRequest(BaseModel):
-    question: str
+    question: str = Field(..., max_length=4000)
     graph: CodeGraphResponse
     trace: Optional[ExecutionTraceResponse] = None
     selected_node_id: Optional[str] = None
@@ -276,10 +331,10 @@ class Preset(BaseModel):
 
 class ExportRequest(BaseModel):
     format: Literal["html", "json"] = "html"
-    title: str = "Vector Report"
+    title: str = Field(default="Vector Report", max_length=200)
     graph: CodeGraphResponse
     trace: Optional[ExecutionTraceResponse] = None
-    files: list[CodeFile] = Field(default_factory=list)
+    files: list[CodeFile] = Field(default_factory=list, max_length=MAX_FILES_PER_REQUEST)
     svg_markup: Optional[str] = None
 
 
@@ -289,6 +344,8 @@ class HealthResponse(BaseModel):
     version: str = "0.1.0"
     sandbox_modes: list[str] = Field(default_factory=list)
     docker_available: bool = False
+    sandbox_startup_verified: bool = False
+    docker_reason: Optional[str] = None
     routes: dict[str, bool] = Field(default_factory=dict)
 
 

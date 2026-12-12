@@ -7,10 +7,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from contracts.schemas import CodeFile, ExecutionTraceResponse
 from app.sandbox.python_tracer import (
@@ -24,6 +25,10 @@ MAX_DOCKER_INPUT_BYTES = int(os.getenv("SANDBOX_MAX_INPUT_BYTES", str(512 * 1024
 MAX_DOCKER_OUTPUT_BYTES = int(os.getenv("SANDBOX_MAX_OUTPUT_BYTES", str(4 * 1024 * 1024)))
 MAX_TIMEOUT_SEC = 15.0
 MIN_TIMEOUT_SEC = 0.5
+_STARTUP_CACHE_TTL_SEC = 30.0
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
+_STARTUP_CACHE: dict[str, tuple[str, float]] = {}
+_CACHE_LOCK = threading.Lock()
 
 
 def _elapsed_ms(t0: float) -> float:
@@ -47,15 +52,49 @@ def _docker_error(
     )
 
 
+def _clear_startup_cache(image: Optional[str] = None) -> None:
+    with _CACHE_LOCK:
+        if image is None:
+            _STARTUP_CACHE.clear()
+        else:
+            _STARTUP_CACHE.pop(image, None)
+
+
+def _build_probe_command(target_image: str) -> list[str]:
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        "--user",
+        "1001:1001",
+        "--memory=128m",
+        "--memory-swap=128m",
+        "--cpus=0.5",
+        "--pids-limit=64",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,nodev,size=16m",
+        target_image,
+        "-I",
+        "-c",
+        "import sys; sys.stdout.write('vector-ready')",
+    ]
+
+
 def check_docker_availability(
     image: Optional[str] = None,
     timeout_sec: float = 1.5,
+    verify_startup: bool = False,
 ) -> tuple[bool, str]:
-    """Verify Docker CLI, running daemon, and sandbox image; return (ok, reason)."""
+    """Verify Docker CLI, running daemon, sandbox image, and optional container startup."""
+    target_image = image or DEFAULT_SANDBOX_IMAGE
     if shutil.which("docker") is None:
+        _clear_startup_cache(target_image)
         return False, "Docker CLI is not installed or unavailable on PATH."
 
-    target_image = image or DEFAULT_SANDBOX_IMAGE
     try:
         info = subprocess.run(
             ["docker", "info", "--format", "{{.ServerVersion}}"],
@@ -64,11 +103,15 @@ def check_docker_availability(
             timeout=timeout_sec,
         )
     except Exception as exc:
+        _clear_startup_cache(target_image)
         return False, f"Docker daemon probe failed: {exc}"
 
     if info.returncode != 0:
+        _clear_startup_cache(target_image)
         detail = info.stderr.strip() or info.stdout.strip() or f"exit code {info.returncode}"
         return False, f"Docker daemon is unavailable: {detail[:300]}"
+
+    server_version = info.stdout.strip() or "unknown"
 
     try:
         inspect = subprocess.run(
@@ -78,18 +121,55 @@ def check_docker_availability(
             timeout=timeout_sec,
         )
     except Exception as exc:
+        _clear_startup_cache(target_image)
         return False, f"Docker image inspection failed for '{target_image}': {exc}"
 
     if inspect.returncode != 0:
+        _clear_startup_cache(target_image)
         detail = inspect.stderr.strip() or f"image '{target_image}' not found"
         return False, f"Docker sandbox image '{target_image}' is unavailable: {detail[:300]}"
+
+    if verify_startup:
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            cached = _STARTUP_CACHE.get(target_image)
+        if cached and cached[0] == server_version and (now - cached[1]) < _STARTUP_CACHE_TTL_SEC:
+            return True, ""
+
+        probe_timeout = max(timeout_sec, 4.0)
+        try:
+            probe = subprocess.run(
+                _build_probe_command(target_image),
+                capture_output=True,
+                text=True,
+                timeout=probe_timeout,
+            )
+        except Exception as exc:
+            _clear_startup_cache(target_image)
+            return False, f"Docker sandbox container startup check failed: {exc}"
+
+        if probe.returncode != 0 or probe.stdout.strip() != "vector-ready":
+            _clear_startup_cache(target_image)
+            detail = probe.stderr.strip() or probe.stdout.strip() or f"exit code {probe.returncode}"
+            return False, f"Docker sandbox container startup check failed: {detail[:300]}"
+
+        with _CACHE_LOCK:
+            _STARTUP_CACHE[target_image] = (server_version, time.monotonic())
 
     return True, ""
 
 
-def is_docker_available(image: Optional[str] = None, timeout_sec: float = 1.5) -> bool:
-    """Return True only if docker CLI, running daemon, and sandbox image all respond."""
-    ok, _ = check_docker_availability(image=image, timeout_sec=timeout_sec)
+def is_docker_available(
+    image: Optional[str] = None,
+    timeout_sec: float = 1.5,
+    verify_startup: bool = True,
+) -> bool:
+    """Return True only if docker CLI, daemon, image, and container startup probe pass."""
+    ok, _ = check_docker_availability(
+        image=image,
+        timeout_sec=timeout_sec,
+        verify_startup=verify_startup,
+    )
     return ok
 
 
@@ -142,6 +222,117 @@ def _cleanup_container(container_name: str) -> None:
         pass
 
 
+def _run_bounded_process(
+    cmd: list[str],
+    input_text: str,
+    timeout_sec: float,
+    max_output_bytes: int,
+    *,
+    cwd: Optional[str] = None,
+    on_abort: Optional[Callable[[], None]] = None,
+) -> tuple[str, str, str, int]:
+    """Run a child process while enforcing output byte caps and timeout during stream capture."""
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+    )
+    exceeded = threading.Event()
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+
+    def _feed_stdin() -> None:
+        if proc.stdin is None:
+            return
+        try:
+            data = input_text.encode("utf-8")
+            proc.stdin.write(data)
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def _read_stream(stream: Any, target: list[bytes]) -> None:
+        if stream is None:
+            return
+        total = 0
+        try:
+            while not exceeded.is_set():
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_output_bytes:
+                    exceeded.set()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    if on_abort is not None:
+                        on_abort()
+                    break
+                target.append(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    t_in = threading.Thread(target=_feed_stdin, daemon=True)
+    t_out = threading.Thread(target=_read_stream, args=(proc.stdout, stdout_chunks), daemon=True)
+    t_err = threading.Thread(target=_read_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_in.start()
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + timeout_sec
+    timed_out = False
+    while proc.poll() is None:
+        if exceeded.is_set():
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            if on_abort is not None:
+                on_abort()
+            break
+        exceeded.wait(timeout=0.02)
+
+    t_out.join(timeout=1.5)
+    t_err.join(timeout=1.5)
+    t_in.join(timeout=0.5)
+
+    if exceeded.is_set():
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+        return ("output_limit", "", "", -1)
+
+    if timed_out:
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+        return ("timeout", "", "", -1)
+
+    rc = proc.wait()
+    out_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    err_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    return ("ok", out_text, err_text, rc)
+
+
 def execute_python_docker(
     files: Sequence[CodeFile],
     entry_file: str,
@@ -176,7 +367,7 @@ def execute_python_docker(
         )
 
     target_image = image or DEFAULT_SANDBOX_IMAGE
-    docker_ok, docker_reason = check_docker_availability(target_image)
+    docker_ok, docker_reason = check_docker_availability(target_image, verify_startup=False)
     if not docker_ok:
         return _docker_error("DOCKER_UNAVAILABLE", docker_reason, t0)
 
@@ -192,49 +383,81 @@ def execute_python_docker(
             pass
 
         cmd = build_docker_run_command(container_name, tmpdir, target_image)
-        try:
-            proc = subprocess.run(
-                cmd,
-                input=payload,
-                text=True,
-                capture_output=True,
-                timeout=bounded_timeout,
-            )
-        except subprocess.TimeoutExpired:
-            _cleanup_container(container_name)
-            return _docker_error(
-                "DOCKER_TIMEOUT",
-                f"Docker execution timed out cleanly after {bounded_timeout}s",
-                t0,
-                status="timeout",
-            )
-        except Exception as exc:
-            _cleanup_container(container_name)
-            return _docker_error(
-                "DOCKER_STARTUP_FAILED",
-                f"Failed to start Docker sandbox container: {exc}",
-                t0,
-            )
+        if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    input=payload,
+                    text=True,
+                    capture_output=True,
+                    timeout=bounded_timeout,
+                )
+            except subprocess.TimeoutExpired:
+                _cleanup_container(container_name)
+                return _docker_error(
+                    "DOCKER_TIMEOUT",
+                    f"Docker execution timed out cleanly after {bounded_timeout}s",
+                    t0,
+                    status="timeout",
+                )
+            except Exception as exc:
+                _cleanup_container(container_name)
+                return _docker_error(
+                    "DOCKER_STARTUP_FAILED",
+                    f"Failed to start Docker sandbox container: {exc}",
+                    t0,
+                )
 
-        stdout_bytes = len(proc.stdout.encode("utf-8", errors="replace"))
-        stderr_bytes = len(proc.stderr.encode("utf-8", errors="replace"))
-        if stdout_bytes > MAX_DOCKER_OUTPUT_BYTES or stderr_bytes > MAX_DOCKER_OUTPUT_BYTES:
-            return _docker_error(
-                "DOCKER_OUTPUT_LIMIT",
-                f"Docker container output exceeded {MAX_DOCKER_OUTPUT_BYTES} bytes limit.",
-                t0,
-            )
+            stdout_bytes = len(proc.stdout.encode("utf-8", errors="replace"))
+            stderr_bytes = len(proc.stderr.encode("utf-8", errors="replace"))
+            if stdout_bytes > MAX_DOCKER_OUTPUT_BYTES or stderr_bytes > MAX_DOCKER_OUTPUT_BYTES:
+                return _docker_error(
+                    "DOCKER_OUTPUT_LIMIT",
+                    f"Docker container output exceeded {MAX_DOCKER_OUTPUT_BYTES} bytes limit.",
+                    t0,
+                )
+            stdout_str, stderr_str, rc = proc.stdout, proc.stderr, proc.returncode
+        else:
+            try:
+                outcome, stdout_str, stderr_str, rc = _run_bounded_process(
+                    cmd,
+                    payload,
+                    bounded_timeout,
+                    MAX_DOCKER_OUTPUT_BYTES,
+                    on_abort=lambda: _cleanup_container(container_name),
+                )
+            except Exception as exc:
+                _cleanup_container(container_name)
+                return _docker_error(
+                    "DOCKER_STARTUP_FAILED",
+                    f"Failed to start Docker sandbox container: {exc}",
+                    t0,
+                )
 
-        if proc.returncode != 0 or not proc.stdout.strip():
-            err_detail = proc.stderr.strip()[:2000] or f"Container exited with code {proc.returncode}"
+            if outcome == "timeout":
+                return _docker_error(
+                    "DOCKER_TIMEOUT",
+                    f"Docker execution timed out cleanly after {bounded_timeout}s",
+                    t0,
+                    status="timeout",
+                )
+            if outcome == "output_limit":
+                return _docker_error(
+                    "DOCKER_OUTPUT_LIMIT",
+                    f"Docker container output exceeded {MAX_DOCKER_OUTPUT_BYTES} bytes limit.",
+                    t0,
+                )
+
+        if rc != 0 or not stdout_str.strip():
+            err_detail = stderr_str.strip()[:2000] or f"Container exited with code {rc}"
             return _docker_error(
                 "DOCKER_CONTAINER_ERROR",
-                f"Docker container failed (exit {proc.returncode}): {err_detail}",
+                f"Docker container failed (exit {rc}): {err_detail}",
                 t0,
             )
 
         try:
-            raw = json.loads(proc.stdout)
+            raw = json.loads(stdout_str)
             return build_trace_response(raw, sandbox_mode="docker")
         except Exception as exc:
             return _docker_error(

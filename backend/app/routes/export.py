@@ -300,8 +300,8 @@ def build_interactive_html(req: ExportRequest) -> str:
 
   <script>
     const REPORT = {payload_json};
-    const nodesById = Object.fromEntries((REPORT.graph.nodes || []).map(n => [n.id, n]));
-    const filesByPath = Object.fromEntries((REPORT.files || []).map(f => [f.path, f.content]));
+    const nodesById = new Map((REPORT.graph.nodes || []).map(n => [n.id, n]));
+    const filesByPath = new Map((REPORT.files || []).map(f => [f.path, f.content]));
 
     function esc(s) {{
       return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -328,13 +328,14 @@ def build_interactive_html(req: ExportRequest) -> str:
     }}
 
     function selectNode(nodeId) {{
-      const node = nodesById[nodeId];
+      const node = nodesById.get(nodeId);
       if (!node) return;
       document.querySelectorAll('.pill').forEach(el => {{
         el.classList.toggle('active', el.dataset.nodeId === nodeId);
       }});
-      const impact = (REPORT.graph.impact_map || {{}})[nodeId] || {{ upstream: [], downstream: [] }};
-      const fullContent = filesByPath[node.file_path];
+      const impactMap = REPORT.graph.impact_map || {{}};
+      const impact = Object.hasOwn(impactMap, nodeId) ? impactMap[nodeId] : {{ upstream: [], downstream: [] }};
+      const fullContent = filesByPath.get(node.file_path);
       let codeHtml = '';
       if (fullContent) {{
         const lines = fullContent.split(/\\r?\\n/);
@@ -380,7 +381,7 @@ def build_interactive_html(req: ExportRequest) -> str:
       el.addEventListener('click', () => selectNode(el.dataset.nodeId));
     }});
 
-    if (REPORT.graph.root_node_id && nodesById[REPORT.graph.root_node_id]) {{
+    if (REPORT.graph.root_node_id && nodesById.has(REPORT.graph.root_node_id)) {{
       selectNode(REPORT.graph.root_node_id);
     }} else if (REPORT.graph.nodes && REPORT.graph.nodes.length) {{
       selectNode(REPORT.graph.nodes[0].id);
@@ -397,7 +398,7 @@ def build_interactive_html(req: ExportRequest) -> str:
       function renderStep(idx) {{
         stepIdx = Math.max(0, Math.min(trace.steps.length - 1, idx));
         const st = trace.steps[stepIdx];
-        if (st.node_id && nodesById[st.node_id]) selectNode(st.node_id);
+        if (st.node_id && nodesById.has(st.node_id)) selectNode(st.node_id);
         const heapHtml = (st.ram.heap_blocks || []).map(b => `
           <div class="heap-blk heap-${{esc(b.status)}} mono">
             <div><strong>${{esc(b.addr)}}</strong> · ${{b.size_bytes}} B</div>

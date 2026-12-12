@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import os
+import threading
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -18,6 +21,21 @@ from app.presets import get_preset, list_presets
 from app.sandbox.runner import execute_code, stream_execute_code
 
 router = APIRouter(tags=["execute"])
+
+MAX_CONCURRENT_EXECUTIONS = max(1, int(os.getenv("MAX_CONCURRENT_EXECUTIONS", "4")))
+MAX_STREAM_DELAY_MS = 500.0
+_EXECUTION_SEM = threading.BoundedSemaphore(MAX_CONCURRENT_EXECUTIONS)
+
+
+def _acquire_exec_slot() -> bool:
+    return _EXECUTION_SEM.acquire(timeout=0.1)
+
+
+def _release_exec_slot() -> None:
+    try:
+        _EXECUTION_SEM.release()
+    except ValueError:
+        pass
 
 
 @router.get("/api/presets", response_model=list[Preset])
@@ -38,13 +56,23 @@ def api_get_preset(preset_id: str) -> Preset:
 @router.post("/api/execute", response_model=ExecutionTraceResponse)
 async def api_execute(request: ExecuteRequest) -> ExecutionTraceResponse:
     """Execute Python (Docker/local_isolated) or C (virtual Heap/CPU VM) safely."""
-    return await asyncio.to_thread(execute_code, request)
+    acquired = await asyncio.to_thread(_acquire_exec_slot)
+    if not acquired:
+        raise HTTPException(
+            status_code=429,
+            detail="Execution concurrency limit reached; retry shortly.",
+        )
+    try:
+        return await asyncio.to_thread(execute_code, request)
+    finally:
+        _release_exec_slot()
 
 
 @router.websocket("/api/ws/execute")
 async def ws_execute(websocket: WebSocket) -> None:
     """Stream TraceSteps live over WebSocket for real-time execution playback."""
     await websocket.accept()
+    acquired = False
     try:
         raw_text = await websocket.receive_text()
         try:
@@ -72,7 +100,22 @@ async def ws_execute(websocket: WebSocket) -> None:
 
         # Support direct ExecuteRequest JSON or {"type": "execute", "payload": {...}} wrapper.
         inner = payload.get("payload") if isinstance(payload.get("payload"), dict) else payload
-        stream_delay_ms = float(payload.get("stream_delay_ms", 0.0) or 0.0)
+        raw_delay = payload.get("stream_delay_ms", 0.0)
+        try:
+            parsed_delay = 0.0 if raw_delay is None else float(raw_delay)
+            if not math.isfinite(parsed_delay):
+                raise ValueError("stream_delay_ms must be finite")
+        except (TypeError, ValueError) as exc:
+            await websocket.send_json(
+                WsErrorMessage(
+                    message="Invalid stream_delay_ms value",
+                    code="validation_error",
+                    detail=str(exc),
+                ).model_dump()
+            )
+            await websocket.close(code=1003)
+            return
+        stream_delay_ms = min(max(parsed_delay, 0.0), MAX_STREAM_DELAY_MS)
 
         try:
             exec_req = ExecuteRequest.model_validate(inner)
@@ -85,6 +128,17 @@ async def ws_execute(websocket: WebSocket) -> None:
                 ).model_dump()
             )
             await websocket.close(code=1003)
+            return
+
+        acquired = await asyncio.to_thread(_acquire_exec_slot)
+        if not acquired:
+            await websocket.send_json(
+                WsErrorMessage(
+                    message="Execution concurrency limit reached; retry shortly.",
+                    code="concurrency_limit",
+                ).model_dump()
+            )
+            await websocket.close(code=1013)
             return
 
         async for msg in stream_execute_code(exec_req, step_delay_ms=stream_delay_ms):
@@ -104,3 +158,6 @@ async def ws_execute(websocket: WebSocket) -> None:
             await websocket.close(code=1011)
         except Exception:
             return
+    finally:
+        if acquired:
+            _release_exec_slot()

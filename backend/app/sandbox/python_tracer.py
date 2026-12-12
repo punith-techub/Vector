@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import ast
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Sequence
+
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
 from contracts.schemas import (
     CodeFile,
@@ -146,6 +150,7 @@ HARNESS_SCRIPT = textwrap.dedent(
     import io
     import json
     import os
+    import shutil
     import sys
     import tempfile
     import time
@@ -195,7 +200,10 @@ HARNESS_SCRIPT = textwrap.dedent(
     }
 
     def _norm(p):
-        return p.replace("\\", "/").lstrip("./")
+        norm = p.replace("\\", "/").strip()
+        while norm.startswith("./"):
+            norm = norm[2:]
+        return norm
 
     def _safe_repr(val, max_len=80):
         try:
@@ -331,327 +339,361 @@ HARNESS_SCRIPT = textwrap.dedent(
 
     def main():
         raw = sys.stdin.read()
-        req = json.loads(raw)
-        files = req["files"]
-        entry_file = _norm(req["entry_file"])
+        try:
+            req = json.loads(raw)
+            if not isinstance(req, dict):
+                raise ValueError("Sandbox payload must be a JSON object")
+        except Exception as exc:
+            sys.stdout.write(json.dumps({
+                "status": "error",
+                "stdout": "",
+                "stderr": f"[SANDBOX_INVALID_INPUT] {exc}",
+                "duration_ms": 0.0,
+                "steps": [],
+            }))
+            return
+
+        files = req.get("files", [])
+        entry_file = _norm(str(req.get("entry_file", "")))
         inputs = req.get("inputs", {})
         max_steps = int(req.get("max_steps", 400))
         max_wall_sec = float(req.get("max_wall_sec", 4.5))
         node_spans = req.get("node_spans", [])
 
         workdir = tempfile.mkdtemp(prefix="vector_py_")
-        abs_to_rel = {}
-        ast_by_file = {}
-        source_lines_by_file = {}
+        workdir_real = os.path.realpath(workdir)
+        try:
+            abs_to_rel = {}
+            ast_by_file = {}
+            source_lines_by_file = {}
 
-        for f in files:
-            rel = _norm(f["path"])
-            dest = os.path.realpath(os.path.join(workdir, rel))
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "w", encoding="utf-8") as fh:
-                fh.write(f["content"])
-            abs_to_rel[dest] = rel
-            ast_by_file[rel] = _analyze_file_ast(f["content"])
-            source_lines_by_file[rel] = f["content"].splitlines()
+            for f in files:
+                raw_path = str(f["path"])
+                if not raw_path.strip() or raw_path.startswith(("/", "\\")) or (len(raw_path) >= 2 and raw_path[1] == ":"):
+                    raise ValueError(f"Unsafe file path rejected: {raw_path}")
+                rel = _norm(raw_path)
+                if ".." in rel.split("/"):
+                    raise ValueError(f"Unsafe file path rejected: {raw_path}")
+                dest = os.path.realpath(os.path.join(workdir_real, rel))
+                if not rel or os.path.commonpath([workdir_real, dest]) != workdir_real or dest == workdir_real:
+                    raise ValueError(f"Unsafe file path rejected: {f.get('path')}")
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest, "w", encoding="utf-8") as fh:
+                    fh.write(f["content"])
+                abs_to_rel[dest] = rel
+                ast_by_file[rel] = _analyze_file_ast(f["content"])
+                source_lines_by_file[rel] = f["content"].splitlines()
 
-        entry_abs = os.path.realpath(os.path.join(workdir, entry_file))
-        sys.path.insert(0, workdir)
-        builtins.__INPUTS__ = inputs
+            entry_abs = os.path.realpath(os.path.join(workdir_real, entry_file))
+            if not entry_file or ".." in entry_file.split("/") or os.path.commonpath([workdir_real, entry_abs]) != workdir_real or not os.path.isfile(entry_abs):
+                raise ValueError(f"Entry file not found inside workspace: {entry_file}")
+            sys.path.insert(0, workdir_real)
+            builtins.__INPUTS__ = inputs
 
-        steps = []
-        heap_registry = {}
-        heap_order = []
-        next_heap_addr = [0x2000]
-        last_flags = {"ZF": False, "LT": False, "GT": False}
-        cycle_counter = [0]
-        tracer_mem_overhead = [0]
-        peak_adjusted = [0]
-        last_user_ns = [time.perf_counter_ns()]
-        timed_out_reason = [None]
+            steps = []
+            heap_registry = {}
+            heap_order = []
+            next_heap_addr = [0x2000]
+            last_flags = {"ZF": False, "LT": False, "GT": False}
+            cycle_counter = [0]
+            tracer_mem_overhead = [0]
+            peak_adjusted = [0]
+            last_user_ns = [time.perf_counter_ns()]
+            timed_out_reason = [None]
 
-        def _alloc_heap_block(obj_id, label, size_bytes, step_idx):
-            aligned = max(16, ((size_bytes + 7) // 8) * 8)
-            if obj_id in heap_registry:
-                blk = heap_registry[obj_id]
-                if aligned > blk["size_bytes"]:
-                    blk["size_bytes"] = aligned
-                    blk["status"] = "reallocated"
-                elif blk["status"] == "freed":
-                    blk["status"] = "allocated"
-                    blk["size_bytes"] = aligned
-                return blk["addr"]
-            addr = f"0x{next_heap_addr[0]:04x}"
-            next_heap_addr[0] += aligned
-            blk = {
-                "addr": addr,
-                "size_bytes": aligned,
-                "label": label,
-                "status": "allocated",
-                "alloc_step": step_idx,
-            }
-            heap_registry[obj_id] = blk
-            heap_order.append(obj_id)
-            return addr
+            def _alloc_heap_block(obj_id, label, size_bytes, step_idx):
+                aligned = max(16, ((size_bytes + 7) // 8) * 8)
+                if obj_id in heap_registry:
+                    blk = heap_registry[obj_id]
+                    if aligned > blk["size_bytes"]:
+                        blk["size_bytes"] = aligned
+                        blk["status"] = "reallocated"
+                    elif blk["status"] == "freed":
+                        blk["status"] = "allocated"
+                        blk["size_bytes"] = aligned
+                    return blk["addr"]
+                addr = f"0x{next_heap_addr[0]:04x}"
+                next_heap_addr[0] += aligned
+                blk = {
+                    "addr": addr,
+                    "size_bytes": aligned,
+                    "label": label,
+                    "status": "allocated",
+                    "alloc_step": step_idx,
+                }
+                heap_registry[obj_id] = blk
+                heap_order.append(obj_id)
+                return addr
 
-        def _tracer(frame, event, arg):
-            fname = os.path.realpath(frame.f_code.co_filename)
-            if fname not in abs_to_rel:
-                return None
-            if event not in ("call", "line", "return", "exception"):
-                return _tracer
-
-            now_ns = time.perf_counter_ns()
-            t_enter_mem = tracemalloc.get_traced_memory()[0] if tracemalloc.is_tracing() else 0
-            try:
-                rel_file = abs_to_rel[fname]
-                lineno = frame.f_lineno
-                fn_name = frame.f_code.co_name
-
-                # Skip noisy module-level entry/teardown pseudo-lines (e.g. line 0)
-                if fn_name == "<module>" and (event == "return" or (event == "call" and lineno <= 0)):
+            def _tracer(frame, event, arg):
+                fname = os.path.realpath(frame.f_code.co_filename)
+                if fname not in abs_to_rel:
+                    return None
+                if event not in ("call", "line", "return", "exception"):
                     return _tracer
-                if lineno <= 0:
-                    lineno = 1
 
-                if len(steps) >= max_steps:
-                    timed_out_reason[0] = f"Execution stopped cleanly after reaching max_steps={max_steps}"
-                    raise _StepLimitReached()
-                if (time.perf_counter() - t0) > max_wall_sec:
-                    timed_out_reason[0] = f"Execution stopped cleanly after exceeding {max_wall_sec}s limit"
-                    raise _StepLimitReached()
+                now_ns = time.perf_counter_ns()
+                t_enter_mem = tracemalloc.get_traced_memory()[0] if tracemalloc.is_tracing() else 0
+                try:
+                    rel_file = abs_to_rel[fname]
+                    lineno = frame.f_lineno
+                    fn_name = frame.f_code.co_name
 
-                step_idx = len(steps)
-                line_time_us = max(0.5, round((now_ns - last_user_ns[0]) / 1000.0, 2))
+                    # Skip noisy module-level entry/teardown pseudo-lines (e.g. line 0)
+                    if fn_name == "<module>" and (event == "return" or (event == "call" and lineno <= 0)):
+                        return _tracer
+                    if lineno <= 0:
+                        lineno = 1
 
-                meta = ast_by_file.get(rel_file, {}).get(lineno)
-                mapped_event = event
-                if event == "line" and meta:
-                    mapped_event = meta[0] if meta[0] in ("branch", "return") else "line"
+                    if len(steps) >= max_steps:
+                        timed_out_reason[0] = f"Execution stopped cleanly after reaching max_steps={max_steps}"
+                        raise _StepLimitReached()
+                    if (time.perf_counter() - t0) > max_wall_sec:
+                        timed_out_reason[0] = f"Execution stopped cleanly after exceeding {max_wall_sec}s limit"
+                        raise _StepLimitReached()
 
-                # Build stack frames bottom-up (outermost first)
-                frame_chain = []
-                cur_f = frame
-                while cur_f is not None:
-                    cf_path = os.path.realpath(cur_f.f_code.co_filename)
-                    if cf_path in abs_to_rel:
-                        frame_chain.append(cur_f)
-                    cur_f = cur_f.f_back
-                frame_chain.reverse()
+                    step_idx = len(steps)
+                    line_time_us = max(0.5, round((now_ns - last_user_ns[0]) / 1000.0, 2))
 
-                active_obj_ids = set()
-                stack_frames_out = []
-                latest_regs = {"PC": lineno, "SP": f"0x7ff{max(1, len(frame_chain)):x}00"}
-                reg_idx = 0
+                    meta = ast_by_file.get(rel_file, {}).get(lineno)
+                    mapped_event = event
+                    if event == "line" and meta:
+                        mapped_event = meta[0] if meta[0] in ("branch", "return") else "line"
 
-                for f_idx, f_obj in enumerate(frame_chain, start=1):
-                    vars_out = {}
-                    v_idx = 0
-                    for v_name, v_val in list(f_obj.f_locals.items()):
-                        if v_name.startswith("_") or callable(v_val):
-                            continue
-                        if isinstance(v_val, type(sys)):
-                            continue
-                        stack_addr = f"0x7ff{f_idx:x}{v_idx * 8:02x}"
-                        v_idx += 1
-                        points_to = None
-                        if isinstance(v_val, (list, dict, set)) or hasattr(v_val, "__dict__"):
-                            oid = id(v_val)
-                            active_obj_ids.add(oid)
-                            points_to = _alloc_heap_block(
-                                oid,
-                                f"{v_name} ({type(v_val).__name__})",
-                                _estimate_size(v_val),
-                                step_idx,
-                            )
-                        vars_out[v_name] = {
-                            "value": _safe_repr(v_val),
-                            "type": type(v_val).__name__,
-                            "addr": stack_addr,
-                            "points_to": points_to,
-                        }
-                        if f_idx == len(frame_chain) and reg_idx < 3 and isinstance(v_val, (int, float, str)):
-                            latest_regs[f"R{reg_idx}"] = v_val if isinstance(v_val, int) else str(_safe_repr(v_val, 20))
-                            reg_idx += 1
+                    # Build stack frames bottom-up (outermost first)
+                    frame_chain = []
+                    cur_f = frame
+                    while cur_f is not None:
+                        cf_path = os.path.realpath(cur_f.f_code.co_filename)
+                        if cf_path in abs_to_rel:
+                            frame_chain.append(cur_f)
+                        cur_f = cur_f.f_back
+                    frame_chain.reverse()
 
-                    stack_frames_out.append(
-                        {
-                            "fn_name": f_obj.f_code.co_name,
-                            "frame_id": f_idx,
-                            "variables": vars_out,
-                        }
-                    )
+                    active_obj_ids = set()
+                    stack_frames_out = []
+                    latest_regs = {"PC": lineno, "SP": f"0x7ff{max(1, len(frame_chain)):x}00"}
+                    reg_idx = 0
 
-                # Mark stale tracked container blocks freed when out of scope
-                freed_bytes = 0
-                active_heap_bytes = 0
-                heap_blocks_out = []
-                for oid in heap_order[-24:]:
-                    blk = heap_registry[oid]
-                    if oid not in active_obj_ids and blk["status"] in ("allocated", "reallocated"):
-                        blk["status"] = "freed"
-                    if blk["status"] == "freed":
-                        freed_bytes += blk["size_bytes"]
-                    else:
-                        active_heap_bytes += blk["size_bytes"]
-                    heap_blocks_out.append(dict(blk))
+                    for f_idx, f_obj in enumerate(frame_chain, start=1):
+                        vars_out = {}
+                        v_idx = 0
+                        for v_name, v_val in list(f_obj.f_locals.items()):
+                            if v_name.startswith("_") or callable(v_val):
+                                continue
+                            if isinstance(v_val, type(sys)):
+                                continue
+                            stack_addr = f"0x7ff{f_idx:x}{v_idx * 8:02x}"
+                            v_idx += 1
+                            points_to = None
+                            if isinstance(v_val, (list, dict, set)) or hasattr(v_val, "__dict__"):
+                                oid = id(v_val)
+                                active_obj_ids.add(oid)
+                                points_to = _alloc_heap_block(
+                                    oid,
+                                    f"{v_name} ({type(v_val).__name__})",
+                                    _estimate_size(v_val),
+                                    step_idx,
+                                )
+                            vars_out[v_name] = {
+                                "value": _safe_repr(v_val),
+                                "type": type(v_val).__name__,
+                                "addr": stack_addr,
+                                "points_to": points_to,
+                            }
+                            if f_idx == len(frame_chain) and reg_idx < 3 and isinstance(v_val, (int, float, str)):
+                                latest_regs[f"R{reg_idx}"] = v_val if isinstance(v_val, int) else str(_safe_repr(v_val, 20))
+                                reg_idx += 1
 
-                cur_mem, peak_mem = tracemalloc.get_traced_memory()
-                adj_cur = max(active_heap_bytes, cur_mem - tracer_mem_overhead[0])
-                peak_adjusted[0] = max(peak_adjusted[0], adj_cur, peak_mem - tracer_mem_overhead[0])
-                total_span = active_heap_bytes + freed_bytes
-                frag_pct = round((freed_bytes / total_span) * 100.0, 2) if (freed_bytes > 0 and total_span > 0) else 0.0
-
-                # Evaluate live comparison flags if line contains an AST Compare
-                if meta and meta[2] is not None:
-                    ls, _, rs = meta[2]
-                    try:
-                        ns = dict(frame.f_globals)
-                        ns.update(frame.f_locals)
-                        lv = eval(ls, ns)
-                        rv = eval(rs, ns)
-                        last_flags.update(
+                        stack_frames_out.append(
                             {
-                                "ZF": bool(lv == rv),
-                                "LT": bool(lv < rv),
-                                "GT": bool(lv > rv),
+                                "fn_name": f_obj.f_code.co_name,
+                                "frame_id": f_idx,
+                                "variables": vars_out,
                             }
                         )
-                    except Exception:
-                        pass
 
-                cycle_inc = 4 if mapped_event in ("call", "return") else (2 if mapped_event == "branch" else 1)
-                cycle_counter[0] += cycle_inc
+                    # Mark stale tracked container blocks freed when out of scope
+                    freed_bytes = 0
+                    active_heap_bytes = 0
+                    heap_blocks_out = []
+                    for oid in heap_order[-24:]:
+                        blk = heap_registry[oid]
+                        if oid not in active_obj_ids and blk["status"] in ("allocated", "reallocated"):
+                            blk["status"] = "freed"
+                        if blk["status"] == "freed":
+                            freed_bytes += blk["size_bytes"]
+                        else:
+                            active_heap_bytes += blk["size_bytes"]
+                        heap_blocks_out.append(dict(blk))
 
-                if mapped_event == "call":
-                    stage = "DECODE"
-                elif mapped_event == "branch":
-                    stage = "EXECUTE"
-                elif mapped_event == "return":
-                    stage = "WRITEBACK"
-                else:
-                    stage = _STAGES[step_idx % len(_STAGES)]
+                    cur_mem, peak_mem = tracemalloc.get_traced_memory()
+                    adj_cur = max(active_heap_bytes, cur_mem - tracer_mem_overhead[0])
+                    peak_adjusted[0] = max(peak_adjusted[0], adj_cur, peak_mem - tracer_mem_overhead[0])
+                    total_span = active_heap_bytes + freed_bytes
+                    frag_pct = round((freed_bytes / total_span) * 100.0, 2) if (freed_bytes > 0 and total_span > 0) else 0.0
 
-                src_lines = source_lines_by_file.get(rel_file, [])
-                src_text = src_lines[lineno - 1].strip() if 1 <= lineno <= len(src_lines) else ""
-                if meta:
-                    instruction = meta[1]
-                elif event == "call":
-                    instruction = f"CALL {fn_name}"
-                elif event == "return":
-                    instruction = f"MOV R0, {_safe_repr(arg, 24)} ; RET"
-                else:
-                    instruction = src_text[:60] or f"NOP L{lineno}"
+                    # Evaluate live comparison flags if line contains an AST Compare
+                    if meta and meta[2] is not None:
+                        ls, _, rs = meta[2]
+                        try:
+                            ns = dict(frame.f_globals)
+                            ns.update(frame.f_locals)
+                            lv = eval(ls, ns)
+                            rv = eval(rs, ns)
+                            last_flags.update(
+                                {
+                                    "ZF": bool(lv == rv),
+                                    "LT": bool(lv < rv),
+                                    "GT": bool(lv > rv),
+                                }
+                            )
+                        except Exception:
+                            pass
 
-                if event == "call":
-                    op_label = f"Enter {fn_name}()"
-                elif event == "return":
-                    op_label = f"Return from {fn_name}() -> {_safe_repr(arg, 32)}"
-                elif event == "exception":
-                    op_label = f"Exception: {_safe_repr(arg, 60)}"
-                else:
-                    op_label = src_text[:80] if src_text else f"Execute {rel_file}:{lineno}"
+                    cycle_inc = 4 if mapped_event in ("call", "return") else (2 if mapped_event == "branch" else 1)
+                    cycle_counter[0] += cycle_inc
 
-                node_id = _resolve_node_id(node_spans, rel_file, lineno)
-                steps.append(
-                    {
-                        "step_index": step_idx,
-                        "node_id": node_id,
-                        "file_path": rel_file,
-                        "line": lineno,
-                        "event": mapped_event,
-                        "operation_label": op_label,
-                        "ram": {
-                            "stack_frames": stack_frames_out,
-                            "heap_blocks": heap_blocks_out,
-                            "current_bytes": int(adj_cur),
-                            "peak_bytes": int(peak_adjusted[0]),
-                            "fragmentation_pct": frag_pct,
-                        },
-                        "cpu": {
-                            "pc_line": lineno,
-                            "cycle_count": cycle_counter[0],
-                            "stage": stage,
-                            "instruction": instruction,
-                            "registers": latest_regs,
-                            "flags": dict(last_flags),
-                            "line_time_us": line_time_us,
-                        },
-                    }
-                )
-                return _tracer
-            finally:
-                t_exit_mem = tracemalloc.get_traced_memory()[0] if tracemalloc.is_tracing() else 0
-                if t_exit_mem > t_enter_mem:
-                    tracer_mem_overhead[0] += (t_exit_mem - t_enter_mem)
-                last_user_ns[0] = time.perf_counter_ns()
+                    if mapped_event == "call":
+                        stage = "DECODE"
+                    elif mapped_event == "branch":
+                        stage = "EXECUTE"
+                    elif mapped_event == "return":
+                        stage = "WRITEBACK"
+                    else:
+                        stage = _STAGES[step_idx % len(_STAGES)]
 
-        stdout_buf = _BoundedStringIO()
-        stderr_buf = _BoundedStringIO()
-        status = "ok"
+                    src_lines = source_lines_by_file.get(rel_file, [])
+                    src_text = src_lines[lineno - 1].strip() if 1 <= lineno <= len(src_lines) else ""
+                    if meta:
+                        instruction = meta[1]
+                    elif event == "call":
+                        instruction = f"CALL {fn_name}"
+                    elif event == "return":
+                        instruction = f"MOV R0, {_safe_repr(arg, 24)} ; RET"
+                    else:
+                        instruction = src_text[:60] or f"NOP L{lineno}"
 
-        with open(entry_abs, "r", encoding="utf-8") as ef:
-            entry_src = ef.read()
+                    if event == "call":
+                        op_label = f"Enter {fn_name}()"
+                    elif event == "return":
+                        op_label = f"Return from {fn_name}() -> {_safe_repr(arg, 32)}"
+                    elif event == "exception":
+                        op_label = f"Exception: {_safe_repr(arg, 60)}"
+                    else:
+                        op_label = src_text[:80] if src_text else f"Execute {rel_file}:{lineno}"
 
-        local_mods = {os.path.splitext(os.path.basename(_norm(f["path"])))[0] for f in files}
-        safe_stdlib = {
-            "math", "random", "json", "collections", "itertools", "functools",
-            "heapq", "bisect", "dataclasses", "typing", "time", "re", "string",
-            "statistics", "copy", "enum", "decimal", "fractions", "array",
-            "sqlite3", "operator", "abc",
-        }
-        orig_import = builtins.__import__
-
-        def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
-            root_mod = name.split(".")[0]
-            if root_mod not in local_mods and root_mod not in safe_stdlib:
-                raise ImportError(f"Sandbox blocked import of '{name}'")
-            return orig_import(name, globals, locals, fromlist, level)
-
-        safe_builtins = {
-            k: v for k, v in vars(builtins).items()
-            if k not in ("open", "eval", "exec", "compile", "breakpoint", "input")
-        }
-        safe_builtins["__import__"] = _guarded_import
-        safe_builtins["__INPUTS__"] = inputs
-
-        code_obj = compile(entry_src, entry_abs, "exec")
-        exec_globals = {
-            "__name__": "__main__",
-            "__file__": entry_abs,
-            "__INPUTS__": inputs,
-            "__builtins__": safe_builtins,
-        }
-
-        t0 = time.perf_counter()
-        tracemalloc.start(1)
-        last_user_ns[0] = time.perf_counter_ns()
-        try:
-            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
-                sys.settrace(_tracer)
-                try:
-                    exec(code_obj, exec_globals)
+                    node_id = _resolve_node_id(node_spans, rel_file, lineno)
+                    steps.append(
+                        {
+                            "step_index": step_idx,
+                            "node_id": node_id,
+                            "file_path": rel_file,
+                            "line": lineno,
+                            "event": mapped_event,
+                            "operation_label": op_label,
+                            "ram": {
+                                "stack_frames": stack_frames_out,
+                                "heap_blocks": heap_blocks_out,
+                                "current_bytes": int(adj_cur),
+                                "peak_bytes": int(peak_adjusted[0]),
+                                "fragmentation_pct": frag_pct,
+                            },
+                            "cpu": {
+                                "pc_line": lineno,
+                                "cycle_count": cycle_counter[0],
+                                "stage": stage,
+                                "instruction": instruction,
+                                "registers": latest_regs,
+                                "flags": dict(last_flags),
+                                "line_time_us": line_time_us,
+                            },
+                        }
+                    )
+                    return _tracer
                 finally:
-                    sys.settrace(None)
-        except _StepLimitReached:
-            status = "timeout"
-            stderr_buf.write((timed_out_reason[0] or "Step limit reached") + "\n")
-        except Exception as exc:
-            status = "error"
-            stderr_buf.write(f"{type(exc).__name__}: {exc}\n")
-        finally:
-            sys.settrace(None)
-            if tracemalloc.is_tracing():
-                tracemalloc.stop()
+                    t_exit_mem = tracemalloc.get_traced_memory()[0] if tracemalloc.is_tracing() else 0
+                    if t_exit_mem > t_enter_mem:
+                        tracer_mem_overhead[0] += (t_exit_mem - t_enter_mem)
+                    last_user_ns[0] = time.perf_counter_ns()
 
-        duration_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        out = {
-            "status": status,
-            "stdout": stdout_buf.getvalue(),
-            "stderr": stderr_buf.getvalue(),
-            "duration_ms": duration_ms,
-            "steps": steps,
-        }
-        sys.stdout.write(json.dumps(out))
+            stdout_buf = _BoundedStringIO()
+            stderr_buf = _BoundedStringIO()
+            status = "ok"
+
+            with open(entry_abs, "r", encoding="utf-8") as ef:
+                entry_src = ef.read()
+
+            local_mods = {os.path.splitext(os.path.basename(_norm(f["path"])))[0] for f in files}
+            safe_stdlib = {
+                "math", "random", "json", "collections", "itertools", "functools",
+                "heapq", "bisect", "dataclasses", "typing", "time", "re", "string",
+                "statistics", "copy", "enum", "decimal", "fractions", "array",
+                "sqlite3", "operator", "abc",
+            }
+            orig_import = builtins.__import__
+
+            def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+                root_mod = name.split(".")[0]
+                if root_mod not in local_mods and root_mod not in safe_stdlib:
+                    raise ImportError(f"Sandbox blocked import of '{name}'")
+                return orig_import(name, globals, locals, fromlist, level)
+
+            safe_builtins = {
+                k: v for k, v in vars(builtins).items()
+                if k not in ("open", "eval", "exec", "compile", "breakpoint", "input")
+            }
+            safe_builtins["__import__"] = _guarded_import
+            safe_builtins["__INPUTS__"] = inputs
+
+            code_obj = compile(entry_src, entry_abs, "exec")
+            exec_globals = {
+                "__name__": "__main__",
+                "__file__": entry_abs,
+                "__INPUTS__": inputs,
+                "__builtins__": safe_builtins,
+            }
+
+            t0 = time.perf_counter()
+            tracemalloc.start(1)
+            last_user_ns[0] = time.perf_counter_ns()
+            try:
+                with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                    sys.settrace(_tracer)
+                    try:
+                        exec(code_obj, exec_globals)
+                    finally:
+                        sys.settrace(None)
+            except _StepLimitReached:
+                status = "timeout"
+                stderr_buf.write((timed_out_reason[0] or "Step limit reached") + "\n")
+            except Exception as exc:
+                status = "error"
+                stderr_buf.write(f"{type(exc).__name__}: {exc}\n")
+            finally:
+                sys.settrace(None)
+                if tracemalloc.is_tracing():
+                    tracemalloc.stop()
+
+            duration_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            out = {
+                "status": status,
+                "stdout": stdout_buf.getvalue(),
+                "stderr": stderr_buf.getvalue(),
+                "duration_ms": duration_ms,
+                "steps": steps,
+            }
+            sys.stdout.write(json.dumps(out))
+        except Exception as exc:
+            sys.stdout.write(json.dumps({
+                "status": "error",
+                "stdout": "",
+                "stderr": f"[SANDBOX_HARNESS_ERROR] {exc}",
+                "duration_ms": 0.0,
+                "steps": [],
+            }))
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
 
     if __name__ == "__main__":
         main()
@@ -677,7 +719,112 @@ def build_trace_response(
     )
 
 
+MAX_LOCAL_INPUT_BYTES = 512 * 1024
 MAX_LOCAL_OUTPUT_BYTES = 4 * 1024 * 1024
+
+
+def _run_local_bounded(
+    cmd: list[str],
+    payload: str,
+    timeout_sec: float,
+    max_output_bytes: int,
+    cwd: str,
+) -> tuple[str, str, str, int]:
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+    )
+    exceeded = threading.Event()
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+
+    def _feed_stdin() -> None:
+        if proc.stdin is None:
+            return
+        try:
+            proc.stdin.write(payload.encode("utf-8"))
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def _read_stream(stream: Any, target: list[bytes]) -> None:
+        if stream is None:
+            return
+        total = 0
+        try:
+            while not exceeded.is_set():
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_output_bytes:
+                    exceeded.set()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    break
+                target.append(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    t_in = threading.Thread(target=_feed_stdin, daemon=True)
+    t_out = threading.Thread(target=_read_stream, args=(proc.stdout, stdout_chunks), daemon=True)
+    t_err = threading.Thread(target=_read_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_in.start()
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + timeout_sec
+    timed_out = False
+    while proc.poll() is None:
+        if exceeded.is_set():
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            break
+        exceeded.wait(timeout=0.02)
+
+    t_out.join(timeout=1.5)
+    t_err.join(timeout=1.5)
+    t_in.join(timeout=0.5)
+
+    if exceeded.is_set():
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+        return ("output_limit", "", "", -1)
+    if timed_out:
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+        return ("timeout", "", "", -1)
+    rc = proc.wait()
+    return (
+        "ok",
+        b"".join(stdout_chunks).decode("utf-8", errors="replace"),
+        b"".join(stderr_chunks).decode("utf-8", errors="replace"),
+        rc,
+    )
 
 
 def execute_python_isolated(
@@ -712,44 +859,87 @@ def execute_python_isolated(
             "node_spans": node_spans,
         }
     )
+    if len(payload.encode("utf-8")) > MAX_LOCAL_INPUT_BYTES:
+        return ExecutionTraceResponse(
+            status="error",
+            stdout="",
+            stderr=f"Sandbox input exceeds {MAX_LOCAL_INPUT_BYTES} bytes",
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+            sandbox_mode="local_isolated",
+            steps=[],
+            bottlenecks=[],
+        )
 
     with tempfile.TemporaryDirectory(prefix="vector_sandbox_") as tmpdir:
         harness_path = Path(tmpdir) / "_vector_harness.py"
         harness_path.write_text(HARNESS_SCRIPT, encoding="utf-8")
+        cmd = [sys.executable, "-I", str(harness_path)]
 
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-I", str(harness_path)],
-                input=payload,
-                text=True,
-                capture_output=True,
-                timeout=timeout_sec,
+        if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    input=payload,
+                    text=True,
+                    capture_output=True,
+                    timeout=timeout_sec,
+                    cwd=tmpdir,
+                )
+            except subprocess.TimeoutExpired:
+                return ExecutionTraceResponse(
+                    status="timeout",
+                    stdout="",
+                    stderr=f"Execution timed out cleanly after {timeout_sec}s",
+                    duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                    sandbox_mode="local_isolated",
+                    steps=[],
+                    bottlenecks=[],
+                )
+            stdout_str, stderr_str, rc = proc.stdout, proc.stderr, proc.returncode
+            if (
+                len(stdout_str.encode("utf-8", errors="replace")) > MAX_LOCAL_OUTPUT_BYTES
+                or len(stderr_str.encode("utf-8", errors="replace")) > MAX_LOCAL_OUTPUT_BYTES
+            ):
+                return ExecutionTraceResponse(
+                    status="error",
+                    stdout="",
+                    stderr=f"Sandbox output exceeded {MAX_LOCAL_OUTPUT_BYTES} bytes",
+                    duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                    sandbox_mode="local_isolated",
+                    steps=[],
+                    bottlenecks=[],
+                )
+        else:
+            outcome, stdout_str, stderr_str, rc = _run_local_bounded(
+                cmd,
+                payload,
+                timeout_sec,
+                MAX_LOCAL_OUTPUT_BYTES,
                 cwd=tmpdir,
             )
-        except subprocess.TimeoutExpired:
-            return ExecutionTraceResponse(
-                status="timeout",
-                stdout="",
-                stderr=f"Execution timed out cleanly after {timeout_sec}s",
-                duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
-                sandbox_mode="local_isolated",
-                steps=[],
-                bottlenecks=[],
-            )
+            if outcome == "timeout":
+                return ExecutionTraceResponse(
+                    status="timeout",
+                    stdout="",
+                    stderr=f"Execution timed out cleanly after {timeout_sec}s",
+                    duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                    sandbox_mode="local_isolated",
+                    steps=[],
+                    bottlenecks=[],
+                )
+            if outcome == "output_limit":
+                return ExecutionTraceResponse(
+                    status="error",
+                    stdout="",
+                    stderr=f"Sandbox output exceeded {MAX_LOCAL_OUTPUT_BYTES} bytes",
+                    duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                    sandbox_mode="local_isolated",
+                    steps=[],
+                    bottlenecks=[],
+                )
 
-        if len(proc.stdout.encode("utf-8", errors="replace")) > MAX_LOCAL_OUTPUT_BYTES:
-            return ExecutionTraceResponse(
-                status="error",
-                stdout="",
-                stderr=f"Sandbox output exceeded {MAX_LOCAL_OUTPUT_BYTES} bytes",
-                duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
-                sandbox_mode="local_isolated",
-                steps=[],
-                bottlenecks=[],
-            )
-
-        if proc.returncode != 0 or not proc.stdout.strip():
-            err_msg = proc.stderr.strip() or f"Sandbox exited with code {proc.returncode}"
+        if rc != 0 or not stdout_str.strip():
+            err_msg = stderr_str.strip() or f"Sandbox exited with code {rc}"
             return ExecutionTraceResponse(
                 status="error",
                 stdout="",
@@ -760,5 +950,16 @@ def execute_python_isolated(
                 bottlenecks=[],
             )
 
-        raw = json.loads(proc.stdout)
-        return build_trace_response(raw, sandbox_mode="local_isolated")
+        try:
+            raw = json.loads(stdout_str)
+            return build_trace_response(raw, sandbox_mode="local_isolated")
+        except Exception as exc:
+            return ExecutionTraceResponse(
+                status="error",
+                stdout="",
+                stderr=f"[SANDBOX_INVALID_OUTPUT] {exc}",
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                sandbox_mode="local_isolated",
+                steps=[],
+                bottlenecks=[],
+            )

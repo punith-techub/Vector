@@ -33,7 +33,7 @@ from contracts.schemas import (
     ImpactEntry,
 )
 from app.routes import execute, export
-from app.sandbox.docker_executor import is_docker_available
+from app.sandbox.docker_executor import check_docker_availability
 from app.sandbox.fallback_analyzer import build_fallback_code_graph
 
 logger = logging.getLogger("vector.gateway")
@@ -123,7 +123,7 @@ except ImportError as exc:
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])
 def api_health() -> HealthResponse:
     """Return service health, available sandbox modes, and mounted router flags."""
-    docker_ok = is_docker_available()
+    docker_ok, docker_reason = check_docker_availability(verify_startup=True)
     modes = ["local_isolated", "c_vm"]
     if docker_ok:
         modes.insert(0, "docker")
@@ -133,5 +133,7 @@ def api_health() -> HealthResponse:
         version="0.1.0",
         sandbox_modes=modes,
         docker_available=docker_ok,
+        sandbox_startup_verified=docker_ok,
+        docker_reason=None if docker_ok else docker_reason,
         routes=dict(_mounted_routes),
     )
