@@ -1,10 +1,11 @@
-import type { ExecutionTraceResponse } from '../../../../contracts/types'
+import type { ExecutionTraceResponse, TraceStep } from '../../../../contracts/types'
 import { CpuPipelineVisualizer } from './CpuPipelineVisualizer'
 import { MemoryTimelineChart } from './MemoryTimelineChart'
 import { RamVisualizer } from './RamVisualizer'
 
 export interface HardwareVizPanelProps {
   trace: ExecutionTraceResponse | null
+  steps?: TraceStep[]
   currentStepIndex: number
   onSelectStep: (stepIndex: number) => void
   onJumpToNode: (nodeId: string) => void
@@ -12,11 +13,13 @@ export interface HardwareVizPanelProps {
 
 export function HardwareVizPanel({
   trace,
+  steps,
   currentStepIndex,
   onSelectStep,
   onJumpToNode,
 }: HardwareVizPanelProps) {
-  if (!trace || trace.steps.length === 0) {
+  const resolvedSteps = steps ?? trace?.steps ?? []
+  if (resolvedSteps.length === 0) {
     return (
       <div
         className="rounded-md border border-dashed border-[#283142] bg-[#0B0E14] p-4 text-center text-xs text-[#94A3B8]"
@@ -27,8 +30,8 @@ export function HardwareVizPanel({
     )
   }
 
-  const safeIdx = Math.min(Math.max(0, currentStepIndex), trace.steps.length - 1)
-  const step = trace.steps[safeIdx]
+  const safeIdx = Math.min(Math.max(0, currentStepIndex), resolvedSteps.length - 1)
+  const step = resolvedSteps[safeIdx]
   if (!step) {
     return null
   }
@@ -38,7 +41,7 @@ export function HardwareVizPanel({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#283142] bg-[#131822] px-3 py-2">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded bg-[#112933] px-2 py-0.5 font-mono font-semibold text-[#22D3EE]">
-            Step {step.step_index + 1}/{trace.steps.length}
+            Step {step.step_index + 1}/{resolvedSteps.length}
           </span>
           <span className="font-mono text-[#E6EDF3]">{step.operation_label}</span>
         </div>
@@ -55,11 +58,11 @@ export function HardwareVizPanel({
       <RamVisualizer ram={step.ram} />
       <CpuPipelineVisualizer
         cpu={step.cpu}
-        steps={trace.steps}
+        steps={resolvedSteps}
         currentStepIndex={safeIdx}
       />
       <MemoryTimelineChart
-        steps={trace.steps}
+        steps={resolvedSteps}
         currentStepIndex={safeIdx}
         onSelectStep={onSelectStep}
       />

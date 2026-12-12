@@ -178,6 +178,24 @@ describe('Hardware visualizers', () => {
     expect(onJumpToNode).toHaveBeenCalledWith('heap.c:L4:call')
   })
 
+  it('renders incremental streamed steps when trace is still null', async () => {
+    await act(async () => {
+      root.render(
+        <HardwareVizPanel
+          trace={null}
+          steps={[SAMPLE_TRACE.steps[0]!]}
+          currentStepIndex={0}
+          onSelectStep={vi.fn()}
+          onJumpToNode={vi.fn()}
+        />,
+      )
+    })
+    expect(container.querySelector('[data-testid="hardware-viz-empty"]')).toBeNull()
+    expect(container.querySelector('[data-testid="hardware-viz-panel"]')).not.toBeNull()
+    expect(container.textContent).toContain('Step 1/1')
+    expect(container.textContent).toContain('malloc(32) -> 0x1000')
+  })
+
   it('renders MemoryTimelineChart standalone and handles click', async () => {
     const onSelectStep = vi.fn()
     await act(async () => {
