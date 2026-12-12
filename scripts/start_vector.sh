@@ -26,7 +26,12 @@ if [[ "$MODE" == "docker" ]]; then
     echo "Error: Image vector-sandbox:phase1 not found. Build it: docker build -t vector-sandbox:phase1 -f docker/Dockerfile.sandbox ."
     exit 1
   }
-  echo "[OK] Docker daemon and vector-sandbox:phase1 verified."
+  probe_out="$(docker run --rm --network=none --cap-drop=ALL --security-opt=no-new-privileges:true --user 1001:1001 --memory=128m --memory-swap=128m --cpus=0.5 --pids-limit=64 --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m vector-sandbox:phase1 -I -c "import sys; sys.stdout.write('vector-ready')" 2>/dev/null || true)"
+  if [[ "$probe_out" != "vector-ready" ]]; then
+    echo "Error: Docker sandbox container startup check failed. Use --mode=guarded or inspect Docker daemon permissions."
+    exit 1
+  fi
+  echo "[OK] Docker daemon, vector-sandbox:phase1, and hardened container startup verified."
 else
   echo "[INFO] Guarded mode: Python execution remains fail-closed; static analysis, C VM, AI & exports active."
 fi

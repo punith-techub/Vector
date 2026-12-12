@@ -207,6 +207,15 @@ describe('workspace revisions and execution lifecycle', () => {
     await store().run()
     expect(execute).toHaveBeenCalledTimes(1)
     expect(execute.mock.calls[0]?.[0].mode).toBe('docker')
+
+    // If Docker becomes unavailable mid-session, the workspace immediately fails closed.
+    execute.mockResolvedValueOnce({
+      ...trace, status: 'error', stdout: '', stderr: '[DOCKER_UNAVAILABLE] Docker daemon stopped', steps: [],
+    })
+    await store().run()
+    expect(store().executionError).toContain('[DOCKER_UNAVAILABLE]')
+    expect(store().health?.docker_available).toBe(false)
+    expect(runUnavailable(store())).toContain('Docker')
   })
 
   it('flushes pending editor drafts and runs immediate analysis before executing', async () => {

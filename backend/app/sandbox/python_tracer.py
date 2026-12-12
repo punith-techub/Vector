@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -106,7 +107,7 @@ def validate_python_files(files: Sequence[CodeFile]) -> Optional[str]:
     """Statically verify syntax and reject unsafe imports/calls before running user code."""
     local_modules: set[str] = set()
     for f in files:
-        norm = f.path.replace("\\", "/").lstrip("./")
+        norm = re.sub(r"^(?:\./)+", "", f.path.replace("\\", "/"))
         p = PurePosixPath(norm)
         local_modules.add(p.stem)
         if len(p.parts) > 1:
@@ -247,8 +248,19 @@ HARNESS_SCRIPT = textwrap.dedent(
         except SyntaxError:
             return line_meta
 
+        def _is_pure_expr(expr):
+            return not any(
+                isinstance(sub, (ast.Call, ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await))
+                for sub in ast.walk(expr)
+            )
+
         def _cmp_parts(cmp_node):
-            if isinstance(cmp_node, ast.Compare) and cmp_node.comparators:
+            if (
+                isinstance(cmp_node, ast.Compare)
+                and cmp_node.comparators
+                and _is_pure_expr(cmp_node.left)
+                and _is_pure_expr(cmp_node.comparators[0])
+            ):
                 left_s = _unparse(cmp_node.left)
                 right_s = _unparse(cmp_node.comparators[0])
                 op_map = {
@@ -624,7 +636,13 @@ HARNESS_SCRIPT = textwrap.dedent(
             with open(entry_abs, "r", encoding="utf-8") as ef:
                 entry_src = ef.read()
 
-            local_mods = {os.path.splitext(os.path.basename(_norm(f["path"])))[0] for f in files}
+            local_mods = set()
+            for f in files:
+                nf = _norm(f["path"])
+                local_mods.add(os.path.splitext(os.path.basename(nf))[0])
+                parts = [p for p in nf.split("/") if p]
+                if len(parts) > 1:
+                    local_mods.add(parts[0])
             safe_stdlib = {
                 "math", "random", "json", "collections", "itertools", "functools",
                 "heapq", "bisect", "dataclasses", "typing", "time", "re", "string",
@@ -738,6 +756,8 @@ def _run_local_bounded(
         cwd=cwd,
     )
     exceeded = threading.Event()
+    total_lock = threading.Lock()
+    total_bytes = [0]
     stdout_chunks: list[bytes] = []
     stderr_chunks: list[bytes] = []
 
@@ -758,14 +778,15 @@ def _run_local_bounded(
     def _read_stream(stream: Any, target: list[bytes]) -> None:
         if stream is None:
             return
-        total = 0
         try:
             while not exceeded.is_set():
                 chunk = stream.read(8192)
                 if not chunk:
                     break
-                total += len(chunk)
-                if total > max_output_bytes:
+                with total_lock:
+                    total_bytes[0] += len(chunk)
+                    over = total_bytes[0] > max_output_bytes
+                if over:
                     exceeded.set()
                     try:
                         proc.kill()

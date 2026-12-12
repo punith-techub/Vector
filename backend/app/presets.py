@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Optional, Sequence
 
 from contracts.schemas import CodeFile, InputFieldSchema, Preset, PresetInputSchema
@@ -511,7 +512,7 @@ def get_preset(preset_id: str) -> Optional[Preset]:
 
 
 def _norm_preset_path(path: str) -> str:
-    return path.replace("\\", "/").lstrip("./")
+    return re.sub(r"^(?:\./)+", "", path.replace("\\", "/"))
 
 
 def is_trusted_preset_source(

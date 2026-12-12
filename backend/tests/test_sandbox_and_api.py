@@ -1211,4 +1211,50 @@ def test_export_html_prototype_keys_and_regression_strings() -> None:
     assert "<img src=x" not in body
 
 
+def test_combined_output_limit_and_pure_tracer_comparison_eval(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Combined stdout + stderr across both streams cannot exceed max_output_bytes.
+    aborted = []
+    outcome, out_s, err_s, _rc = docker_executor._run_bounded_process(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            (
+                "import sys\n"
+                "for _ in range(10):\n"
+                "    sys.stdout.write('A'*4096); sys.stdout.flush()\n"
+                "    sys.stderr.write('B'*4096); sys.stderr.flush()\n"
+            ),
+        ],
+        "",
+        timeout_sec=5.0,
+        max_output_bytes=24 * 1024,
+        on_abort=lambda: aborted.append(True),
+    )
+    assert outcome == "output_limit"
+    assert aborted == [True]
+    assert out_s == "" and err_s == ""
+
+    # Side-effecting call inside `if pop_once() == 1:` must run exactly once during sys.settrace.
+    trace = python_tracer.execute_python_isolated(
+        files=[
+            CodeFile(
+                path=".hidden.py",
+                content=(
+                    "items = [1]\n"
+                    "def pop_once():\n"
+                    "    return items.pop()\n"
+                    "if pop_once() == 1:\n"
+                    "    print('POPPED_ONCE', len(items))\n"
+                ),
+            )
+        ],
+        entry_file=".hidden.py",
+        inputs={},
+        max_steps=100,
+        node_spans=[],
+    )
+    assert trace.status == "ok"
+    assert "POPPED_ONCE 0" in trace.stdout
+    assert all(st.file_path == ".hidden.py" for st in trace.steps)
 

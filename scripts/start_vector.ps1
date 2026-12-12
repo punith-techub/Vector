@@ -30,7 +30,11 @@ if ($Mode -eq "docker") {
     if ($LASTEXITCODE -ne 0) {
         throw "Image 'vector-sandbox:phase1' is missing. Build it first: docker build -t vector-sandbox:phase1 -f docker/Dockerfile.sandbox ."
     }
-    Write-Host "[OK] Docker daemon and vector-sandbox:phase1 image verified."
+    $probeOut = docker run --rm --network=none --cap-drop=ALL --security-opt=no-new-privileges:true --user 1001:1001 --memory=128m --memory-swap=128m --cpus=0.5 --pids-limit=64 --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m vector-sandbox:phase1 -I -c "import sys; sys.stdout.write('vector-ready')" 2>$null
+    if ($LASTEXITCODE -ne 0 -or $probeOut -ne "vector-ready") {
+        throw "Docker sandbox container startup check failed. Ensure Linux containers are enabled or run with -Mode guarded."
+    }
+    Write-Host "[OK] Docker daemon, vector-sandbox:phase1 image, and hardened container startup verified."
 } else {
     Write-Host "[INFO] Guarded mode: Python sandbox remains fail-closed; static analysis, C VM, AI & exports active."
 }

@@ -161,10 +161,10 @@ Vector enforces **fail-closed** separation between static analysis, Python sandb
 1. **Frontend Execution Capability Gate (`useWorkspaceStore.ts`, `workspaceCommands.ts`)**: Both the topbar **Run Sandbox** button and Monaco's **Test Edit in Sandbox** share `executionRestriction()`. Python execution is enabled **only** when `/api/health` confirms `docker_available: true`, `sandbox_startup_verified: true`, and `"docker"` in `sandbox_modes`. Whenever Docker is unavailable, Python execution fails closed with a clear explanation while C VM, static analysis, AI, and exports stay available.
 2. **Backend Docker Sandbox (`docker_executor.py`, `docker/Dockerfile.sandbox`)**:
    - `mode="docker"` and untrusted/edited Python **never** fall back to host execution.
-   - `check_docker_availability(verify_startup=True)` verifies Docker CLI, running daemon (`docker info`), `vector-sandbox:phase1` image (`docker image inspect`), and an actual hardened `docker run --rm ...` startup probe.
+   - `check_docker_availability(verify_startup=True)` verifies Docker CLI, running daemon (`docker info` with `stdin=DEVNULL` and `4.0s` probe timeout for Windows Docker Desktop compatibility), `vector-sandbox:phase1` image (`docker image inspect`), and an actual hardened `docker run --rm ...` startup probe.
    - Containers run with `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--user 1001:1001`, `--memory=128m`, `--memory-swap=128m`, `--cpus=0.5`, `--pids-limit=64`, `--ulimit nofile=64:64`, `--ulimit fsize=1048576:1048576`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m`, and `:ro` mounted harness.
-   - Output is bounded **during stream capture** via `_run_bounded_process` (`Popen` chunked readers): exceeding `MAX_DOCKER_OUTPUT_BYTES` (`4 MiB`) or `SANDBOX_TIMEOUT_SEC` (`5.0s`) kills the process and runs `docker rm -f <container>` immediately.
-   - `HARNESS_SCRIPT` validates JSON input, rejects `..`/absolute paths via `os.path.commonpath`, enforces AST import/builtin allowlists (`_SAFE_STDLIB`), caps user stdout/stderr at `32,768` chars, and cleans temporary directories via `shutil.rmtree` in `finally`.
+   - Combined `stdout + stderr` output is bounded **during stream capture** via `_run_bounded_process` (`Popen` chunked readers with shared lock/byte counter): exceeding `MAX_DOCKER_OUTPUT_BYTES` (`4 MiB`) or `SANDBOX_TIMEOUT_SEC` (`5.0s`) kills the process and runs `docker rm -f <container>` immediately.
+   - `HARNESS_SCRIPT` validates JSON input, rejects `..`/absolute paths via `os.path.commonpath`, enforces AST import/builtin allowlists (`_SAFE_STDLIB`), skips side-effecting calls during comparison flag inspection, caps user stdout/stderr at `32,768` chars, and cleans temporary directories via `shutil.rmtree` in `finally`.
 3. **API Server Trusted Preset Mode**: `runner.py` allows `local_isolated` (`python -I`) **only** for exact byte-for-byte built-in preset matches verified by `is_trusted_preset_source()` when `SANDBOX_MODE=auto` and called directly over API/CLI tests (never for edited/custom Python, and completely disabled when `SANDBOX_MODE=docker` or from the frontend UI).
 
 ## 12. WebSocket Execution Flow
@@ -398,10 +398,11 @@ npm.cmd audit
 
 ## 31. Known Limitations
 
-- **Local Windows Host Verification**: On Windows hosts without WSL2 / Docker Desktop installed, real Docker container execution cannot run locally and must be verified on a Docker-enabled host or via the `docker-sandbox-integration` GitHub Actions CI job (`ubuntu-latest`).
+- **Docker Host Requirement for Python Execution**: Live Python execution requires a running Docker daemon (verified locally on Windows 11 + Docker Desktop WSL2 and in GitHub Actions `ubuntu-latest` CI). If Docker is absent or stopped, Vector intentionally fails closed (`Python execution disabled`), while C VM, static analysis, AI, and exports stay available.
 - **Static-Only Enterprise Languages**: Java, COBOL, and FORTRAN are analyzed statically into AST/CFG/dependency graphs and are not natively compiled or executed.
 - **Simulated Hardware Telemetry**: C VM heap addresses (`0x1000+`), Python tracked allocations, CPU pipeline stages, registers, flags, and `line_time_us` are deterministic simulation/tracer models rather than physical CPU hardware counters.
 - **Offline AI Fallback**: When `GEMINI_API_KEY` is not set, AI endpoints provide deterministic AST/profiler synthesis (`Offline fallback`) rather than generative LLM responses.
+- **Local Live Browser & Visual Viewport Verification**: Interactive multi-resolution browser verification (across `1920x1080`, `1440x900`, `1366x768`, `1280x720`, `1024x768`) and live Gemini API tests (when credentials are supplied) should be run against the live dev/preview stack before final `main` merge.
 
 ## 32. Team Contributions & PS-02 Traceability Matrix
 
@@ -418,7 +419,7 @@ npm.cmd audit
 | 1 | Automatic visualization from source | `analyzer/*`, `graph_builder.py`, `SkillTreeCanvas.tsx` | Automated pytest + Vitest + live browser | **PASS** | Python, C, Java, COBOL, FORTRAN |
 | 2 | Interactive drill-down | `graphModel.ts`, `CanvasToolbar.tsx`, levels 1–3 | `progressive_graph.test.ts`, `test_analyzer_and_languages.py` | **PASS** | Root pagination + subtree expand cap for scale |
 | 3 | Code dependency mapping | `graph_builder.py`, `impact_engine.py`, `ImpactSummaryCard.tsx` | `test_multifile_python_order_app_and_impact`, Java/COBOL tests | **PASS** | Cross-file imports/calls/DB sinks; static reflection not executed |
-| 4 | Dynamic workflow visualization | `docker_executor.py`, `python_tracer.py`, `c_memory_sim.py`, `PlaybackBar.tsx` | Backend pytest + `test_docker_integration.py` (CI) + Vitest | **PASS (C VM / Mocked & CI Docker)** / **BLOCKED locally (no host Docker)** | Python requires Docker; C uses `c_vm`; Java/COBOL/FORTRAN static-only |
+| 4 | Dynamic workflow visualization | `docker_executor.py`, `python_tracer.py`, `c_memory_sim.py`, `PlaybackBar.tsx` | Full pytest (`test_docker_integration.py` real Docker + `c_vm`) + `verify_phase1.py` + Vitest | **PASS** | Python uses Docker; C uses `c_vm`; Java/COBOL/FORTRAN static-only |
 | 5 | Natural-language code understanding | `qa_service.py`, `context_packer.py`, `gemini_client.py`, `AIChatPanel.tsx` | `test_ai_services.py` (35 tests), `editor_and_ai.test.tsx` | **PASS (Fallback)** / **UNVERIFIED (Live Gemini)** | Live Gemini requires `GEMINI_API_KEY`; fallback active otherwise |
 | 6 | Bidirectional code navigation | `CodeEditorPanel.tsx`, `editorSync.ts`, `resolve_node_for_line` | `editor_and_ai.test.tsx` (41 tests) | **PASS** | Line-range narrowest-node mapping & playback cursor sync |
 | 7 | Intelligent simplification | `grouping_service.py`, `bottleneck_profiler.py`, `CodeDiffModal.tsx` | `test_ai_services.py`, `BottleneckPanel` tests | **PASS** | Deterministic grouping & hotspot ranking + diff comparison |

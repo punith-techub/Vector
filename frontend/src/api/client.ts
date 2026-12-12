@@ -239,7 +239,7 @@ export function parseExecutionTrace(
 
 export const api = {
   async ping(options?: Options) {
-    return parse(await request('/health', options), health, 'health')
+    return parse(await request('/health', { timeoutMs: 12000, ...options }), health, 'health')
   },
   async presets(options?: Options) {
     return parse(await request('/presets', options), (value): value is Preset[] =>

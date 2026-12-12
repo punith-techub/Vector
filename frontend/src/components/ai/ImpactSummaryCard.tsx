@@ -21,7 +21,7 @@ export function ImpactSummaryCard({ graph, selectedNodeId, onJumpToNode, maxChip
   const byId = new Map(graph.nodes.map((n) => [n.id, n]))
   const node = byId.get(selectedNodeId)
   if (!node) return null
-  const entry = graph.impact_map[selectedNodeId]
+  const entry = Object.hasOwn(graph.impact_map, selectedNodeId) ? graph.impact_map[selectedNodeId] : undefined
   const upstream = ranked(entry?.upstream ?? [], byId)
   const downstream = ranked(entry?.downstream ?? [], byId)
   const files = [...new Set(upstream.map((n) => n.file_path).filter((f) => f !== node.file_path))]

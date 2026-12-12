@@ -428,9 +428,18 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       }
       const state = get()
       const first = trace.steps[0]
+      const dockerLost = trace.status === 'error' && /^\[DOCKER_(UNAVAILABLE|STARTUP_FAILED)\]/.test(trace.stderr)
+      const nextHealth = dockerLost && state.health ? {
+        ...state.health,
+        docker_available: false,
+        sandbox_startup_verified: false,
+        docker_reason: trace.stderr,
+        sandbox_modes: state.health.sandbox_modes.filter((mode) => mode !== 'docker'),
+      } : state.health
       set({
         trace, baselineTrace, streamedSteps: [], currentStepIndex: Math.min(state.currentStepIndex, Math.max(0, trace.steps.length - 1)),
         running: false, traceStale: false,
+        ...(dockerLost ? { health: nextHealth, executionError: trace.stderr, executionOutcome: 'failed' as const } : {}),
         ...(trace.status !== 'ok' ? { isPlaying: false, playbackMotionIndex: null } : {}),
         ...(state.followExecution && state.streamedSteps.length === 0 && first &&
           state.files.some((file) => file.path === first.file_path) ? { activeFile: first.file_path } : {}),

@@ -86,7 +86,7 @@ def _build_probe_command(target_image: str) -> list[str]:
 
 def check_docker_availability(
     image: Optional[str] = None,
-    timeout_sec: float = 1.5,
+    timeout_sec: float = 4.0,
     verify_startup: bool = False,
 ) -> tuple[bool, str]:
     """Verify Docker CLI, running daemon, sandbox image, and optional container startup."""
@@ -98,6 +98,7 @@ def check_docker_availability(
     try:
         info = subprocess.run(
             ["docker", "info", "--format", "{{.ServerVersion}}"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout_sec,
@@ -116,6 +117,7 @@ def check_docker_availability(
     try:
         inspect = subprocess.run(
             ["docker", "image", "inspect", target_image],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout_sec,
@@ -136,10 +138,11 @@ def check_docker_availability(
         if cached and cached[0] == server_version and (now - cached[1]) < _STARTUP_CACHE_TTL_SEC:
             return True, ""
 
-        probe_timeout = max(timeout_sec, 4.0)
+        probe_timeout = max(timeout_sec, 6.0)
         try:
             probe = subprocess.run(
                 _build_probe_command(target_image),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=probe_timeout,
@@ -161,7 +164,7 @@ def check_docker_availability(
 
 def is_docker_available(
     image: Optional[str] = None,
-    timeout_sec: float = 1.5,
+    timeout_sec: float = 4.0,
     verify_startup: bool = True,
 ) -> bool:
     """Return True only if docker CLI, daemon, image, and container startup probe pass."""
@@ -214,9 +217,10 @@ def _cleanup_container(container_name: str) -> None:
     try:
         subprocess.run(
             ["docker", "rm", "-f", container_name],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=2.0,
+            timeout=4.0,
         )
     except Exception:
         pass
@@ -231,7 +235,7 @@ def _run_bounded_process(
     cwd: Optional[str] = None,
     on_abort: Optional[Callable[[], None]] = None,
 ) -> tuple[str, str, str, int]:
-    """Run a child process while enforcing output byte caps and timeout during stream capture."""
+    """Run a child process while enforcing combined output byte caps and timeout during stream capture."""
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -240,8 +244,25 @@ def _run_bounded_process(
         cwd=cwd,
     )
     exceeded = threading.Event()
+    total_lock = threading.Lock()
+    total_bytes = [0]
+    abort_lock = threading.Lock()
+    abort_called = [False]
     stdout_chunks: list[bytes] = []
     stderr_chunks: list[bytes] = []
+
+    def _trigger_abort() -> None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        if on_abort is None:
+            return
+        with abort_lock:
+            if abort_called[0]:
+                return
+            abort_called[0] = True
+        on_abort()
 
     def _feed_stdin() -> None:
         if proc.stdin is None:
@@ -261,21 +282,17 @@ def _run_bounded_process(
     def _read_stream(stream: Any, target: list[bytes]) -> None:
         if stream is None:
             return
-        total = 0
         try:
             while not exceeded.is_set():
                 chunk = stream.read(8192)
                 if not chunk:
                     break
-                total += len(chunk)
-                if total > max_output_bytes:
+                with total_lock:
+                    total_bytes[0] += len(chunk)
+                    over = total_bytes[0] > max_output_bytes
+                if over:
                     exceeded.set()
-                    try:
-                        proc.kill()
-                    except OSError:
-                        pass
-                    if on_abort is not None:
-                        on_abort()
+                    _trigger_abort()
                     break
                 target.append(chunk)
         except OSError:
@@ -300,12 +317,7 @@ def _run_bounded_process(
             break
         if time.monotonic() >= deadline:
             timed_out = True
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            if on_abort is not None:
-                on_abort()
+            _trigger_abort()
             break
         exceeded.wait(timeout=0.02)
 

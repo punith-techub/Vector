@@ -388,9 +388,13 @@ _KIND_SPECIFICITY: dict[str, int] = {
 }
 
 
+def _strip_dot_slash(file_path: str) -> str:
+    return re.sub(r"^(?:\./)+", "", file_path.replace("\\", "/"))
+
+
 def module_qualifier(file_path: str) -> str:
     """Return dotted module qualifier for a file path (e.g. 'db.py' -> 'db')."""
-    normalized = file_path.replace("\\", "/").lstrip("./")
+    normalized = _strip_dot_slash(file_path)
     p = PurePosixPath(normalized)
     without_ext = p.with_suffix("")
     return ".".join(without_ext.parts) if without_ext.parts else normalized
@@ -404,7 +408,7 @@ def make_node_id(
     start_line: int = 1,
 ) -> str:
     """Build deterministic GraphNode.id matching Eshan's analyzer & Punith's tracer."""
-    normalized = file_path.replace("\\", "/").lstrip("./")
+    normalized = _strip_dot_slash(file_path)
     if kind == "module":
         return normalized
     if kind == "external":
@@ -420,18 +424,18 @@ def resolve_node_for_line(
     line: int,
 ) -> str:
     """Map an executed (file_path, line) to the narrowest containing GraphNode.id."""
-    normalized = file_path.replace("\\", "/").lstrip("./")
+    normalized = _strip_dot_slash(file_path)
     candidates = [
         n
         for n in nodes
-        if n.file_path.replace("\\", "/").lstrip("./") == normalized
+        if _strip_dot_slash(n.file_path) == normalized
         and n.start_line <= line <= n.end_line
     ]
     if not candidates:
         # Fallback to module node if present in that file, else deterministic statement ID.
         for n in nodes:
             if (
-                n.file_path.replace("\\", "/").lstrip("./") == normalized
+                _strip_dot_slash(n.file_path) == normalized
                 and n.kind == "module"
             ):
                 return n.id
