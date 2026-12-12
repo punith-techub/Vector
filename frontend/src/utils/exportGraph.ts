@@ -24,6 +24,7 @@ export async function exportGraph(viewport: HTMLElement, format: 'svg' | 'png') 
   if (!scene.cards.length || !scene.width || !scene.height) {
     throw new Error('No graph nodes are in the viewport. Fit the visible graph and try again.')
   }
+  scene.background = getComputedStyle(viewport).getPropertyValue('--canvas').trim() || scene.background
   const svg = new Blob([serializeViewport(scene)], { type: 'image/svg+xml' })
   const name = viewportFilename(format)
   if (format === 'svg') {

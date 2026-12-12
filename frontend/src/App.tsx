@@ -1,7 +1,7 @@
 import { Component, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, GitBranch,
-  Network, Play, Sparkles, SquareTerminal,
+  PanelRight, Play, MessageSquare, SquareTerminal,
 } from 'lucide-react'
 import { selectEditorStep, selectSteps, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
@@ -17,7 +17,7 @@ import { AssistantPanel, BottlenecksPanel, HardwarePanel, SourcePanel, clearAssi
 const commands = createWorkspaceCommands(flushMountedEditor)
 const tabs = [
   { id: 'source', label: 'Source', icon: Code2 },
-  { id: 'assistant', label: 'Assistant', icon: Sparkles },
+  { id: 'assistant', label: 'Assistant', icon: MessageSquare },
   { id: 'bottlenecks', label: 'Bottlenecks', icon: Activity },
 ] as const
 type Tab = (typeof tabs)[number]['id']
@@ -55,6 +55,7 @@ export default function App() {
     cancelExecution, cancelAnalysis, analysisError, executionError, traceStale } = workspace
   const hardwareSteps = useWorkspaceStore(selectSteps)
   const [tab, setTab] = useState<Tab>('source')
+  const [inspectorOpen, setInspectorOpen] = useState(true)
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   const exportLock = useRef(false)
@@ -69,7 +70,10 @@ export default function App() {
 
   useEffect(() => { void connect() }, [connect])
   const retryCanvasConnection = useCallback(() => { void connect() }, [connect])
-  const openSource = useCallback(() => setTab('source'), [])
+  const openSource = useCallback(() => {
+    setInspectorOpen(true)
+    setTab('source')
+  }, [])
 
   const backendReady = connection === 'connected' || connection === 'degraded'
   const hasGraph = Boolean(graph?.nodes.length)
@@ -84,8 +88,8 @@ export default function App() {
     const state = useWorkspaceStore.getState()
     if (state.analysisPending || state.analyzing || !state.graph?.nodes.some((node) => node.id === id)) return
     state.selectNode(id)
-    setTab('source')
-  }, [])
+    openSource()
+  }, [openSource])
 
   async function runCurrent() {
     setRunError(null)
@@ -177,8 +181,8 @@ export default function App() {
       <a href="#workspace" className="skip-link">Skip to workspace</a>
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark"><Network size={19} aria-hidden="true" /></span>
-          <span><strong>Vector</strong><small>Interactive Code Intelligence</small><small>Built by Team AURA</small></span>
+          <span className="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M1 5h7l8 16L24 5h7L19 28h-6z M12 5h8l-4 8z" /></svg></span>
+          <span><strong>Vector</strong><small>Interactive Code Intelligence</small><small className="sr-only" aria-hidden="true">Built by Team AURA</small></span>
         </div>
         <PresetSelector flushEditor={commands.flush} onLoad={switchPreset} />
         <div className="top-actions">
@@ -199,6 +203,9 @@ export default function App() {
           {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
           <ExportMenu hasGraph={hasGraph} canRequestHtml={!!(preset && workspace.health?.routes.export)}
             busy={exporting} onExport={(format) => void download(format)} />
+          <button className="icon-button inspector-switch" aria-label="Toggle inspector" aria-expanded={inspectorOpen}
+            aria-controls={panelId} title={inspectorOpen ? 'Hide inspector' : 'Show inspector'}
+            onClick={() => setInspectorOpen(!inspectorOpen)}><PanelRight size={16} /></button>
         </div>
       </header>
 
@@ -229,7 +236,7 @@ export default function App() {
           </details>
         </section>
 
-        <aside className="inspector" aria-label="Inspector">
+        <aside id={panelId} hidden={!inspectorOpen} className="inspector" aria-label="Inspector">
           <div className="inspector-title"><SquareTerminal size={15} aria-hidden="true" /> Inspector</div>
           <div role="tablist" aria-label="Inspector tabs" className="inspector-tabs">
             {tabs.map(({ id, label, icon: Icon }, index) => (
@@ -251,11 +258,14 @@ export default function App() {
       </main>
 
       <footer className="statusbar">
-        <span><GitBranch size={13} aria-hidden="true" /> {preset?.title ?? 'No preset selected'}</span>
+        <span><GitBranch size={13} aria-hidden="true" /> {preset?.language.toUpperCase() ?? 'No preset selected'}</span>
+        {graph && <span>{['Architecture', 'Functions', 'Statements'][workspace.abstractionLevel - 1]} · {graph.nodes.length} nodes in analysis</span>}
+        <span className="status-file">{activeFile}</span>
         <span>{running ? 'Executing' : traceStale ? 'Run again to refresh the trace' :
           trace ? { ok: 'Execution completed', error: 'Execution failed', timeout: 'Execution timed out' }[trace.status] :
-          preset && runReason ? runReason : backendReady ? 'API connected' :
+          preset && runReason ? runReason : backendReady ? (hasGraph ? 'Analysis ready' : 'Ready') :
             connection === 'checking' ? 'Checking API' : 'API disconnected'}</span>
+        <small>Built by Team AURA</small>
       </footer>
     </div>
   )

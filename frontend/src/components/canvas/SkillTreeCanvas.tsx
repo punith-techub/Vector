@@ -15,11 +15,11 @@ const rootPage = 12
 const initialViewport = { x: 24, y: 24, zoom: 1 }
 const minimapSize = { width: 150, height: 95 }
 const minimapNodeColor = (node: SkillFlowNode) =>
-  node.selected ? '#22d3ee' : node.className?.includes('execution-node') ? '#fbbf24' : '#526887'
+  node.selected ? '#5cc8be' : node.className?.includes('execution-node') ? '#e5b567' : '#69727e'
 const relationship = {
-  calls: ['Call', '#22d3ee'], imports: ['Import', '#94a3b8'], control_true: ['True branch', '#34d399'],
-  control_false: ['False branch', '#fb7185'], loop_back: ['Loop back', '#fbbf24'], data_flow: ['Data flow', '#60a5fa'],
-  uses_db: ['Database dependency', '#a78bfa'], uses_api: ['API dependency', '#a78bfa'],
+  calls: ['Call', '#5cc8be'], imports: ['Import', '#a1acbd'], control_true: ['True branch', '#81c784'],
+  control_false: ['False branch', '#e57373'], loop_back: ['Loop back', '#e5b567'], data_flow: ['Data flow', '#80abda'],
+  uses_db: ['Database dependency', '#d99b76'], uses_api: ['API dependency', '#83b7c1'],
 } as const
 
 type Props = { viewport: RefObject<HTMLDivElement>; onRetry: () => void; onOpenSource?: (id: string) => void }
@@ -104,7 +104,7 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
     const place = layout.get(focusRequest.id)
     if (!place) return
     void flow.setCenter(place.x + place.width / 2, place.y + place.height / 2, {
-      zoom: Math.max(flow.getZoom(), 0.72), duration: motionDuration(),
+      zoom: Math.max(flow.getZoom(), 0.95), duration: motionDuration(),
     })
     setFocusRequest(null)
   }, [focusRequest, layout, flow])
@@ -176,7 +176,7 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
       const parent = index.parents.get(child)
       if (!parent || !visible.has(parent)) return []
       return [{ id: 'containment:' + child, type: 'flowing', source: parent, target: child, focusable: false, selectable: false,
-        style: { stroke: '#64748b', strokeDasharray: '4 5', opacity: impact?.enabled ? 0.35 : 0.72 },
+        style: { stroke: '#727b86', strokeDasharray: '4 5', opacity: impact?.enabled ? 0.35 : 0.72 },
         data: { direction, offset: 0, containment: true, label: 'Source containment' } }]
     })
     for (const { edge, offset } of routes) {
@@ -209,7 +209,11 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
         setResultIndex((current) => matches.length ? (current + matches.length + offset) % matches.length : 0)
         if (matches.length === 1 && match) setFocusRequest({ id: match })
       }}
-      path={breadcrumb} selected={selected} focus={(id) => setFocusRequest({ id })} navigate={navigate}
+      path={breadcrumb} selected={selected} focus={(id) => setFocusRequest({ id })} navigate={navigate} openSymbol={(id) => {
+        if (onOpenSource) onOpenSource(id)
+        else selectNode(id)
+        setFocusRequest({ id })
+      }}
       zoom={(amount) => { void (amount > 0 ? flow.zoomIn : flow.zoomOut)({ duration: motionDuration() }) }}
       fit={() => { void flow.fitView({ padding: 0.21, duration: motionDuration() }) }}
       resetViewport={() => { void flow.setViewport(initialViewport, { duration: motionDuration() }) }}
@@ -238,9 +242,9 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
         colorMode="dark" nodesDraggable={false} nodesConnectable={false} elementsSelectable
         onNodeClick={(_event, node) => (onOpenSource ?? selectNode)(node.id)}
       >
-        <Background gap={24} size={1} color="#29364a" />
+        <Background gap={24} size={1} color="#35383e" />
         {showMinimap && <MiniMap ariaLabel="Skill tree minimap" position="top-right" pannable zoomable style={minimapSize}
-          maskColor="rgba(11,14,20,.74)"
+          maskColor="rgba(16,17,19,.74)"
           nodeColor={minimapNodeColor} />}
       </ReactFlow> : <div className="canvas-empty">
         <div className="empty-symbol"><Network size={29} aria-hidden="true" /></div>

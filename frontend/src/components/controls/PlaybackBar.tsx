@@ -92,7 +92,7 @@ export function PlaybackBar({ openSource }: { openSource?: () => void }) {
     </div>
 
     <div className="execution-info">
-      <div className="execution-indicators" role="status"><strong>{phase}</strong>{playback && <span>{playback}</span>}</div>
+      <div className="execution-indicators" data-phase={phase} role="status"><strong>{phase}</strong>{playback && <span>{playback}</span>}</div>
       {active && EventIcon && <div className="execution-operation" role="group" aria-label="Current operation" data-event={active.event}>
         <EventIcon size={15} aria-hidden="true" />
         <span className="execution-event-kind">{active.event}</span>
