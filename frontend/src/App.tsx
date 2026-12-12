@@ -129,7 +129,8 @@ export default function App() {
     }
   }
 
-  const editorRunDisabledReason = runReason ?? (!backendReady ? connectionLabel : running ? 'Execution is in progress.' : analyzing ? 'Wait for source analysis to finish.' : null)
+  const editorRunDisabledReason = runReason ?? (!backendReady ? connectionLabel :
+    running ? 'Execution is in progress.' : analyzing ? 'Wait for source analysis to finish.' : null)
   const sourcePanel = SourcePanel ? <>{preset && runReason && <p className="editor-run-status" role="status">{runReason}</p>}
     <SourcePanel files={files} originalFiles={originalFiles} activeFile={activeFile}
     selectedNode={activeStep || analyzing || analysisPending ? null : selectedNode} activeStep={activeStep}
@@ -143,8 +144,7 @@ export default function App() {
     onRunSandbox={runCurrent} /></> : <UnavailablePanel title="Source" />
   const assistantPanel = AssistantPanel ? <AssistantPanel graph={analyzing || analysisPending ? null : graph}
     trace={traceStale ? null : trace} selectedNodeId={selectedNode?.id ?? null} onJumpToNode={jumpToSource}
-    onApplySuggestedCode={(path, code) => void applySuggestion(path, code)}
-    workspaceRevision={workspace.playbackEpoch} /> : <UnavailablePanel title="Assistant" />
+    onApplySuggestedCode={(path, code) => void applySuggestion(path, code)} /> : <UnavailablePanel title="Assistant" />
   const bottleneckPanel = BottlenecksPanel ? <BottlenecksPanel bottlenecks={trace?.bottlenecks ?? []}
     baselineTrace={baselineTrace} currentTrace={trace} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Bottlenecks" />
   const waitingForAssistant = <p className="editor-run-status" role="status">Waiting for the previous workspace’s assistant request to finish.</p>
