@@ -402,7 +402,7 @@ npm.cmd audit
 - **Static-Only Enterprise Languages**: Java, COBOL, and FORTRAN are analyzed statically into AST/CFG/dependency graphs and are not natively compiled or executed.
 - **Simulated Hardware Telemetry**: C VM heap addresses (`0x1000+`), Python tracked allocations, CPU pipeline stages, registers, flags, and `line_time_us` are deterministic simulation/tracer models rather than physical CPU hardware counters.
 - **Offline AI Fallback**: When `GEMINI_API_KEY` is not set, AI endpoints provide deterministic AST/profiler synthesis (`Offline fallback`) rather than generative LLM responses.
-- **Local Live Browser & Visual Viewport Verification**: Interactive multi-resolution browser verification (across `1920x1080`, `1440x900`, `1366x768`, `1280x720`, `1024x768`) and live Gemini API tests (when credentials are supplied) should be run against the live dev/preview stack before final `main` merge.
+- **Live Gemini Verification Pending Credentials**: Interactive multi-resolution Playwright Chromium verification (`1920x1080`, `1440x900`, `1366x768`, `1280x720`, `1024x768`), all 6 presets, Docker HTTP/WebSocket runs, Monaco edited-source execution, and all 4 export downloads passed against the live production preview stack with 0 console/page errors; only live Gemini API generation remains unverified on hosts without `GEMINI_API_KEY` configured.
 
 ## 32. Team Contributions & PS-02 Traceability Matrix
 
