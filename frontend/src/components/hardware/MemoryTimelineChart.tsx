@@ -93,7 +93,7 @@ export function MemoryTimelineChart({
               onClick={() => onSelectStep(pt.idx)}
             >
               <title>
-                Step {pt.idx}: {pt.step.ram.current_bytes} B ({pt.step.operation_label})
+                Step {pt.idx + 1}: {pt.step.ram.current_bytes} B ({pt.step.operation_label})
               </title>
             </circle>
           )

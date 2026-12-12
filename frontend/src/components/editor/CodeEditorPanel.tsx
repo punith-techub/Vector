@@ -283,7 +283,7 @@ export function CodeEditorPanel({
         isWholeLine: true,
         className: 'vx-exec-line',
         glyphMarginClassName: 'vx-exec-glyph',
-        glyphMarginHoverMessage: { value: 'Step ' + activeStep.step_index + ': ' + activeStep.operation_label },
+        glyphMarginHoverMessage: { value: 'Step ' + (activeStep.step_index + 1) + ': ' + activeStep.operation_label },
       },
     }])
     editor.revealLineInCenterIfOutsideViewport(activeStep.line)
@@ -346,7 +346,7 @@ export function CodeEditorPanel({
             {selectedNode.label} · L{selectedNode.start_line}-{selectedNode.end_line}
           </span>
         ) : activeStep ? (
-          <span className="font-mono text-[var(--warning)]">▶ step {activeStep.step_index} · L{activeStep.line}</span>
+          <span className="font-mono text-[var(--warning)]">▶ step {activeStep.step_index + 1} · L{activeStep.line}</span>
         ) : (
           <span className="text-[var(--muted)]">Click a line to select its node</span>
         )}

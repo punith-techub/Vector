@@ -74,7 +74,7 @@ Here is the plain timeline of how Vector came together:
 | **Code Parsing & Graphs** | **`tree-sitter` >=0.23**, **`tree-sitter-python`**, **`tree-sitter-c`**, **`tree-sitter-java`**, **`tree-sitter-fortran`**, Python **`ast`**, **`NetworkX` >=3.3** | Exact AST/CFG extraction, cross-file calls/imports/DB sinks, `nx.ancestors` / `nx.descendants` upstream & downstream impact analysis. |
 | **Sandbox & Profiling** | **Docker Engine** (`python:3.11-slim` in `docker/Dockerfile.sandbox`), `python -I`, `sys.settrace`, `tracemalloc`, `time.perf_counter_ns`, custom C Heap/CPU VM | Fail-closed container execution for custom/edited Python, trusted preset fallback, per-line stack/heap/CPU capture, bottleneck ranking. |
 | **Smart AI** | **`google-genai` >=1.0** (`gemini-2.5-flash` default) + deterministic offline template fallback | Context-packed grouping, workflow Q&A with clickable citations, bottleneck advice, and diff explanation even without an API key. |
-| **Testing & Verification** | **`pytest` >=8.3**, **`httpx`**, **`Vitest`**, **`jsdom`**, **`tsc --noEmit`**, **`Playwright`** | Automated backend unit/API/WS checks (`56`), Phase-1 smoke script (`14`), frontend typecheck + unit/integration tests (`129`), and headless Chrome E2E. |
+| **Testing & Verification** | **`pytest` >=8.3**, **`httpx`**, **`Vitest`**, **`jsdom`**, **`tsc --noEmit`**, **`Playwright`** | Automated backend unit/API/WS checks (`62`), Phase-1 smoke script (`14`), frontend typecheck + unit/integration tests (`138`), and headless Chrome E2E. |
 
 ---
 
@@ -90,7 +90,7 @@ If a teammate or coding agent jumps into this repo, read these ground rules firs
    - **Eshan (Analyzers & Hardware Viz)**: `backend/app/analyzer/`, `backend/app/routes/analyze.py`, `backend/tests/test_analyzer_and_languages.py`, `frontend/src/components/hardware/`, `frontend/src/__tests__/hardware_viz.test.tsx`.
 3. **Important Integration Invariants (Agent Gotchas)**:
    - **Do NOT re-introduce host fallback inside Docker mode**: `runner.py` and `docker_executor.py` enforce fail-closed behavior (`mode="docker"` never falls back to `local_isolated`, and edited Python requires Docker).
-   - **Keep `SourcePanel` Safety Gate & Flush Hooks Wired**: `App.tsx` passes `canRunSandbox={canRun}`, `runDisabledReason`, `editDebounceMs={150}`, and `workspaceRevision={workspace.playbackEpoch}`; `useWorkspaceStore` calls `flushPendingEdits()` before analysis/execution/export.
+   - **Keep `SourcePanel`, `HardwarePanel` & Workspace-Scoped AI Hooks Wired**: `App.tsx` passes `canRunSandbox={canRun}`, `runDisabledReason`, and `editDebounceMs={150}` to `SourcePanel` and `steps={hardwareSteps}` to `HardwarePanel`; `useWorkspaceStore` calls `flushPendingEdits()` before analysis/execution/export; AI panels scope requests via `workspaceBridge.ts` (`workspaceKey` + `sourceRevision`) so Run/Restart/playback never wipes chat while preset/source switches abort stale replies cleanly.
    - **Keep Graph Node & Edge IDs Globally Unique**: Any new adapter or abstraction filter rule in `graph_builder.py` must ensure unique `GraphEdge.id` values across projected edges; `validGraphTopology()` on the frontend rejects duplicate IDs.
    - **Keep HTML Export Free of Inline JS Handlers & Caller SVG**: Never interpolate dynamic node/impact IDs into `onclick="..."` or embed caller-supplied `svg_markup` inside `backend/app/routes/export.py`.
    - **Vitest / Node Environment Note**: Running `npm test -- --run` and heavy parallel processes simultaneously on low-pagefile Windows machines can trigger V8 zone OOM errors; run frontend and backend suites sequentially when local RAM/pagefile is tight.
@@ -140,7 +140,7 @@ VECTOR/
 |   |   |-- sandbox/                            # [Punith] runner, docker_executor, python_tracer, c_memory_sim, bottleneck_profiler, fallback_analyzer
 |   |   `-- ai/                                 # [Shashank] gemini_client, context_packer, grouping_service, qa_service, bottleneck_advisor, models
 |   `-- tests/
-|       |-- test_ai_services.py                 # 29 AI & context-packer tests
+|       |-- test_ai_services.py                 # 35 AI & context-packer tests
 |       |-- test_analyzer_and_languages.py      # 4 multi-language adapter & NetworkX impact tests
 |       `-- test_sandbox_and_api.py             # 23 sandbox, Docker fail-closed, VM, export security & API/WS tests
 `-- frontend/                                   # React 18 + Vite UI (:5173, proxies /api -> :8000)
@@ -158,7 +158,7 @@ VECTOR/
         |   |-- editor/                         # CodeEditorPanel, FileTabBar, CodeDiffModal, editorSync, pendingEdits, workspaceBridge
         |   |-- ai/                             # AIChatPanel, BottleneckPanel, ImpactSummaryCard, aiApi, aiSessionStore
         |   `-- hardware/                       # HardwareVizPanel, RamVisualizer, CpuPipelineVisualizer, MemoryTimelineChart
-        `-- __tests__/                          # 13 Vitest suites (129 tests covering every module)
+        `-- __tests__/                          # 13 Vitest suites (138 tests covering every module)
 ```
 
 ---
@@ -209,7 +209,7 @@ docker build -t vector-sandbox:phase1 -f docker/Dockerfile.sandbox .
 
 ### 4. Run Full Verification Checks
 ```powershell
-# Backend tests (56 tests across sandbox, multi-lang analyzer, and AI services)
+# Backend tests (62 tests across sandbox, multi-lang analyzer, and AI services)
 cd backend
 python -m pytest tests/ -v
 
@@ -217,7 +217,7 @@ python -m pytest tests/ -v
 cd ..
 python scripts/verify_phase1.py
 
-# Frontend strict TypeScript check, Vitest (13 files / 129 tests), and Vite production build
+# Frontend strict TypeScript check, Vitest (13 files / 138 tests), and Vite production build
 cd frontend
 npm run typecheck
 npm test -- --run

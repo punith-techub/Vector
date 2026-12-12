@@ -138,7 +138,7 @@ export function CpuPipelineVisualizer({
                   <div
                     key={s.step_index}
                     className="flex flex-1 flex-col items-center gap-0.5"
-                    title={`Step ${s.step_index} (L${s.line}): ${s.cpu.line_time_us.toFixed(1)} us`}
+                    title={`Step ${s.step_index + 1} (L${s.line}): ${s.cpu.line_time_us.toFixed(1)} us`}
                   >
                     <div className="flex h-10 w-full items-end">
                       <div

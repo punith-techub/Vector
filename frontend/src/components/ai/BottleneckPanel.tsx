@@ -83,7 +83,7 @@ export function BottleneckPanel({ bottlenecks, baselineTrace, currentTrace, onJu
         <h3 className="mb-1.5 flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
           <Activity size={12} aria-hidden="true" /> {baselineTrace ? 'Baseline vs current' : 'Current run'}
         </h3>
-        <RuntimeDeltaCard baseline={traceStats(baselineTrace)} current={traceStats(currentTrace)} />
+        <RuntimeDeltaCard baseline={traceStats(baselineTrace)} current={traceStats(currentTrace)} compact />
       </section>
 
       <section aria-label="Ranked bottlenecks">

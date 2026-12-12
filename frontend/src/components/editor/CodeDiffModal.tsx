@@ -69,12 +69,23 @@ function SafeDiffEditor(props: ComponentProps<typeof DiffEditor>) {
   return <DiffEditor {...props} onMount={(editor, monaco) => { editorRef.current = editor; props.onMount?.(editor, monaco) }} />
 }
 
-export function RuntimeDeltaCard({ baseline, current }: { baseline: TraceStats | null; current: TraceStats | null }) {
+export function RuntimeDeltaCard({
+  baseline,
+  current,
+  compact = false,
+}: {
+  baseline: TraceStats | null
+  current: TraceStats | null
+  compact?: boolean
+}) {
   if (!baseline && !current) {
     return <p className="text-xs text-[var(--muted)]">No traces yet. Run the sandbox before and after editing to compare runtime and memory.</p>
   }
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Runtime and memory delta">
+    <div
+      className={compact ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-2 gap-2 sm:grid-cols-4'}
+      aria-label="Runtime and memory delta"
+    >
       <DeltaCell label="Steps" before={baseline?.steps} after={current?.steps} format={(n) => String(n)} />
       <DeltaCell label="Peak RAM" before={baseline?.peakBytes} after={current?.peakBytes} format={formatBytes} />
       <DeltaCell label="Duration" before={baseline?.durationMs} after={current?.durationMs} format={formatMs} />
