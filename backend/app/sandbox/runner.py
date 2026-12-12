@@ -298,11 +298,15 @@ def _is_trusted_preset(files: Sequence[CodeFile], entry_file: str, language: str
     return is_trusted_preset_source(files, entry_file, language)
 
 
+def _strict_docker_policy() -> bool:
+    return os.getenv("SANDBOX_MODE", "auto").strip().lower() == "docker"
+
+
 def resolve_sandbox_mode(request: ExecuteRequest) -> SandboxMode:
     """Predict which sandbox mode will execute this request (fail-closed for Docker and untrusted source)."""
     if request.language == "c":
         return "c_vm"
-    if request.mode == "docker":
+    if request.mode == "docker" or _strict_docker_policy():
         return "docker"
     entry_file = request.entry_file or (request.files[0].path if request.files else "")
     trusted = _is_trusted_preset(request.files, entry_file, request.language)
@@ -358,6 +362,16 @@ def execute_code(request: ExecuteRequest) -> ExecutionTraceResponse:
 
     trusted = _is_trusted_preset(request.files, entry_file, request.language)
 
+    if request.mode == "docker" or _strict_docker_policy() or (request.mode != "local" and not trusted):
+        return execute_python_docker(
+            files=request.files,
+            entry_file=entry_file,
+            inputs=request.inputs,
+            max_steps=request.max_steps,
+            node_spans=node_spans,
+            timeout_sec=DEFAULT_TIMEOUT_SEC,
+        )
+
     if request.mode == "local":
         if not trusted:
             return ExecutionTraceResponse(
@@ -373,16 +387,6 @@ def execute_code(request: ExecuteRequest) -> ExecutionTraceResponse:
                 bottlenecks=[],
             )
         return execute_python_isolated(
-            files=request.files,
-            entry_file=entry_file,
-            inputs=request.inputs,
-            max_steps=request.max_steps,
-            node_spans=node_spans,
-            timeout_sec=DEFAULT_TIMEOUT_SEC,
-        )
-
-    if request.mode == "docker" or not trusted:
-        return execute_python_docker(
             files=request.files,
             entry_file=entry_file,
             inputs=request.inputs,

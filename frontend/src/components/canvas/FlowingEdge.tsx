@@ -19,7 +19,7 @@ function TracePulse({ path, duration }: { path: string; duration: number }) {
     if (!reducedMotion) motion.current?.beginElement?.()
   }, [path, duration, reducedMotion])
   if (reducedMotion) return null
-  return <circle className="flow-pulse" r={4} fill="#B4F5FD" aria-hidden="true"
+  return <circle className="flow-pulse" r={4} fill="#b6eee8" aria-hidden="true"
     style={{ animationDuration: duration + 'ms' }}>
     <animateMotion ref={motion} path={path} begin="indefinite" dur={duration + 'ms'} repeatCount={1} fill="freeze" />
   </circle>

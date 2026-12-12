@@ -12,6 +12,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from contracts.schemas import (
+    MAX_FILES_PER_REQUEST,
     AbstractionLevel,
     AIMode,
     Citation,
@@ -72,8 +73,8 @@ class BottleneckAdviceResponse(BaseModel):
 
 
 class ExplainDiffRequest(BaseModel):
-    original_files: list[CodeFile] = Field(default_factory=list)
-    modified_files: list[CodeFile] = Field(default_factory=list)
+    original_files: list[CodeFile] = Field(default_factory=list, max_length=MAX_FILES_PER_REQUEST)
+    modified_files: list[CodeFile] = Field(default_factory=list, max_length=MAX_FILES_PER_REQUEST)
     graph: Optional[CodeGraphResponse] = None
     baseline_trace: Optional[ExecutionTraceResponse] = None
     current_trace: Optional[ExecutionTraceResponse] = None

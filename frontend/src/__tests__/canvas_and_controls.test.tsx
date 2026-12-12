@@ -1,6 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { serializeViewport } from '../utils/viewportSvg'
 import App from '../App'
 import { AssistantPanel, BottlenecksPanel, HardwarePanel, SourcePanel } from '../components/teammatePanels'
 import { api } from '../api/client'
@@ -35,6 +36,69 @@ afterEach(async () => {
   container.remove()
   vi.unstubAllGlobals()
   Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
+})
+
+describe('Vector workbench layout', () => {
+  it('keeps playback and Run safety available when the inspector is collapsed', async () => {
+    vi.spyOn(api, 'ping').mockRejectedValue(new Error('offline'))
+    await render()
+    const toggle = button('Toggle inspector')
+    const inspector = container.querySelector('aside')
+    expect(toggle.getAttribute('aria-controls')).toBe(inspector?.id)
+    await act(async () => toggle.click())
+    expect(inspector?.hidden).toBe(true)
+    expect(container.querySelector('.playback')?.closest('[hidden]')).toBeNull()
+    expect(button('Play').disabled).toBe(true)
+    expect(button('Run Sandbox').disabled).toBe(true)
+    await act(async () => toggle.click())
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('aside')).toBe(inspector)
+  })
+
+  it('preserves a shrinkable preset picker and shared component tokens', async () => {
+    const fs = await vi.importActual<{ readFileSync(path: string, encoding: string): string }>('node:fs')
+    const theme = fs.readFileSync('src/index.css', 'utf8')
+    expect(theme).toMatch(/\.preset-picker select \{[^}]*flex: 1;[^}]*text-overflow: ellipsis/)
+    expect(theme).toMatch(/\.preset-selector \{[^}]*min-width: 0/)
+    for (const token of ['line', 'execution', 'text', 'muted', 'surface', 'canvas', 'panel']) {
+      expect(theme).toContain('--' + token + ':')
+    }
+    const background = theme.match(/--canvas: (#[a-f0-9]+)/i)?.[1]
+    expect(background).toBe('#15171A')
+    const xml = serializeViewport({ width: 320, height: 240, background: background!, cards: [], edges: [] })
+    expect(xml).toContain('fill="#15171A"')
+  })
+
+  it('dismisses Symbols with Escape and reveals the selected source from a collapsed inspector', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...health, docker_available: false, sandbox_modes: ['local_isolated', 'c_vm'] }))
+      .mockResolvedValueOnce(Response.json([binarySearch])).mockResolvedValueOnce(Response.json(graph)))
+    await render()
+    await act(async () => useWorkspaceStore.getState().loadPreset(binarySearch.id))
+    expect(button('Run Sandbox').disabled).toBe(true)
+    await act(async () => button('Toggle inspector').click())
+    const menu = container.querySelector<HTMLDetailsElement>('.symbols')!
+    const show = () => act(async () => {
+      menu.open = true
+      menu.dispatchEvent(new Event('toggle'))
+    })
+    await show()
+    await act(async () => {
+      menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(menu.open).toBe(false)
+    expect(document.activeElement).toBe(menu.querySelector('summary'))
+    await show()
+    await act(async () => button('function Lookup').click())
+    expect(useWorkspaceStore.getState().activeFile).toBe('helper.py')
+    expect(useWorkspaceStore.getState().selectedNodeId).toBe('lookup')
+    expect(container.querySelector('aside')?.hidden).toBe(false)
+  })
 })
 
 describe('Vector foundation', () => {

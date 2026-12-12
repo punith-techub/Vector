@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ChevronRight, Focus, GitBranch, Layers3, Map, Maximize, Minus, Plus, RotateCcw, Search, X } from 'lucide-react'
+import { FileCode2, FolderTree, ArrowDown, ArrowLeft, ArrowRight, ChevronRight, Focus, GitBranch, Layers3, Map, Maximize, Minus, Plus, RotateCcw, Search, X } from 'lucide-react'
 import { atLevel, type GraphIndex, type ImpactFilter } from './graphModel'
 import type { Direction } from './graphLayout'
 import { useWorkspaceStore } from '../../store/useWorkspaceStore'
@@ -17,6 +17,7 @@ type Props = {
   selected: string | null
   focus: (id: string) => void
   navigate: (id: string) => void
+  openSymbol: (id: string) => void
   zoom: (amount: number) => void
   fit: () => void
   resetViewport: () => void
@@ -97,6 +98,7 @@ export function CanvasToolbar(props: Props) {
     </div>
     {hasGraph && props.index && <>
       <div className="exploration-bar" aria-label="Canvas navigation">
+        <Symbols index={props.index} openSymbol={props.openSymbol} />
         <div className="viewport-actions">
           <button className="icon-button" title="Zoom out" aria-label="Zoom out" onClick={() => props.zoom(-1)}><Minus size={15} /></button>
           <button className="icon-button" title="Zoom in" aria-label="Zoom in" onClick={() => props.zoom(1)}><Plus size={15} /></button>
@@ -140,7 +142,7 @@ export function CanvasToolbar(props: Props) {
           </span>)}
         </nav>
         {props.moreComponents && <button className="button" onClick={props.revealComponents}>Show more roots</button>}
-        <span className="graph-count">{props.visibleCount} nodes · {props.visibleRelationships} relationships</span>
+        <span className="graph-count">{props.visibleCount} nodes · {props.visibleRelationships} {props.visibleRelationships === 1 ? 'relationship' : 'relationships'}</span>
       </div>
       {props.notice && <div className="graph-insight" role="status">{props.notice}</div>}
       {selectedNode && filter !== 'off' && <div className="graph-insight">
@@ -155,6 +157,39 @@ export function CanvasToolbar(props: Props) {
       </div>}
     </>}
   </div>
+}
+
+function Symbols({ index, openSymbol }: { index: GraphIndex; openSymbol: Props['openSymbol'] }) {
+  const files = useWorkspaceStore((state) => state.files)
+  const active = useWorkspaceStore((state) => state.activeFile)
+  const selectFile = useWorkspaceStore((state) => state.setActiveFile)
+  const [open, setOpen] = useState(false)
+  return <details className="graph-popover symbols" open={open}
+    onToggle={(event) => setOpen(event.currentTarget.open)}
+    onKeyDown={(event) => {
+      if (event.key === 'Escape') {
+        setOpen(false)
+        event.currentTarget.querySelector('summary')?.focus()
+      }
+    }}>
+    <summary className="button"><FolderTree size={15} /> Symbols</summary>
+    {open && <div className="graph-popup">
+      {files.map((file) => <section key={file.path}>
+        <button className="symbol-file" aria-current={file.path === active ? 'page' : undefined}
+          onClick={() => {
+            const module = index.graph.nodes.find((node) => node.file_path === file.path && node.kind === 'module')
+            if (module) openSymbol(module.id)
+            else selectFile(file.path)
+            setOpen(false)
+          }}><FileCode2 size={14} />{file.path}<small>{file.language}</small></button>
+        {index.graph.nodes.filter((node) => node.file_path === file.path &&
+          (node.kind === 'function' || node.kind === 'class')).map((node) =>
+          <button key={node.id} onClick={() => { openSymbol(node.id); setOpen(false) }}>
+            <small>{node.kind}</small> {node.label}
+          </button>)}
+      </section>)}
+    </div>}
+  </details>
 }
 
 function GroupDirectory({ index, navigate }: { index: GraphIndex; navigate: (id: string) => void }) {

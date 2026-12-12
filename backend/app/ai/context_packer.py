@@ -102,7 +102,7 @@ _BUDGETS: tuple[tuple[int, int, int, int, int, int], ...] = (
 
 def normalize_path(path: str) -> str:
     """Same normalization as contracts.schemas (backslashes -> '/', strip leading './')."""
-    return path.replace("\\", "/").lstrip("./")
+    return re.sub(r"^(?:\./)+", "", path.replace("\\", "/"))
 
 
 def node_index(graph: CodeGraphResponse) -> dict[str, GraphNode]:

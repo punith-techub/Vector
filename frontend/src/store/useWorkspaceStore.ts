@@ -132,12 +132,15 @@ export function runUnavailable(state: State): string | null {
   if (state.inputDraftPending) return 'Apply or discard the input draft before running.'
   if (!health?.routes.execute) return 'The execution service is unavailable.'
   if (preset.language === 'python') {
-    const dockerReady = Boolean(health.docker_available && health.sandbox_modes.includes('docker'))
-    if (state.edited && !dockerReady) {
-      return 'Edited source requires a sandbox that guarantees Docker isolation.'
-    }
-    if (!state.edited && !dockerReady && !health.sandbox_modes.includes('local_isolated')) {
-      return 'Python execution requires Docker or the local isolated sandbox.'
+    const startupOk = health.sandbox_startup_verified ?? health.docker_available
+    const dockerReady = Boolean(health.docker_available && startupOk && health.sandbox_modes.includes('docker'))
+    if (!dockerReady) {
+      if (state.edited) {
+        return 'Edited source requires a sandbox that guarantees Docker isolation.'
+      }
+      return health.docker_reason
+        ? `Python execution requires verified Docker isolation: ${health.docker_reason}`
+        : 'Python execution requires verified Docker isolation.'
     }
   }
   if (preset.language === 'c' && !health.sandbox_modes.includes('c_vm')) return 'The C simulator is unavailable.'
@@ -145,14 +148,10 @@ export function runUnavailable(state: State): string | null {
 }
 
 export function buildExecutionRequest({
-  preset, files, inputs, graph, edited, health,
+  preset, files, inputs, graph,
 }: Pick<State, 'preset' | 'files' | 'inputs' | 'graph'> & Partial<Pick<State, 'edited' | 'health'>>): ExecuteRequest | null {
   if (!preset?.input_schema.executable || (preset.language !== 'python' && preset.language !== 'c')) return null
-  const mode: ExecuteRequest['mode'] = preset.language === 'c'
-    ? 'auto'
-    : edited || health?.docker_available
-      ? 'docker'
-      : 'auto'
+  const mode: ExecuteRequest['mode'] = preset.language === 'c' ? 'auto' : 'docker'
   return {
     language: preset.language, files, entry_file: preset.entry_file, inputs, max_steps: 400, mode,
     ...(graph ? { graph_nodes: graph.nodes } : {}),
@@ -356,7 +355,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       if (state.running || state.analyzing) return
       const blockedReason = runUnavailable(state)
       if (blockedReason) {
-        if (state.edited && state.preset?.language === 'python') {
+        if (state.preset?.language === 'python') {
           set({ executionError: blockedReason })
         }
         return
@@ -429,9 +428,18 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       }
       const state = get()
       const first = trace.steps[0]
+      const dockerLost = trace.status === 'error' && /^\[DOCKER_(UNAVAILABLE|STARTUP_FAILED)\]/.test(trace.stderr)
+      const nextHealth = dockerLost && state.health ? {
+        ...state.health,
+        docker_available: false,
+        sandbox_startup_verified: false,
+        docker_reason: trace.stderr,
+        sandbox_modes: state.health.sandbox_modes.filter((mode) => mode !== 'docker'),
+      } : state.health
       set({
         trace, baselineTrace, streamedSteps: [], currentStepIndex: Math.min(state.currentStepIndex, Math.max(0, trace.steps.length - 1)),
         running: false, traceStale: false,
+        ...(dockerLost ? { health: nextHealth, executionError: trace.stderr, executionOutcome: 'failed' as const } : {}),
         ...(trace.status !== 'ok' ? { isPlaying: false, playbackMotionIndex: null } : {}),
         ...(state.followExecution && state.streamedSteps.length === 0 && first &&
           state.files.some((file) => file.path === first.file_path) ? { activeFile: first.file_path } : {}),

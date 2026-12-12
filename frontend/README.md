@@ -95,4 +95,3 @@ It measures clock and cursor bookkeeping with a virtual timer, excluding paint.
   remain available independently of Monaco.
 - **Export unavailable** — For SVG or PNG, fit the graph and retry. For HTML,
   apply pending inputs, ensure analysis succeeded, and check the local export route.
->>>>>>> origin/Jeevan

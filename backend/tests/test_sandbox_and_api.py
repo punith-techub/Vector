@@ -892,4 +892,369 @@ def test_export_hardens_unsafe_svg_and_inline_impact_ids_and_preserves_branding(
     assert bundle["attribution"] == "Team AURA"
 
 
+def test_request_validation_rejects_traversal_and_oversized_inputs() -> None:
+    for bad_path in ("../escape.py", "sub/../../escape.py", "/etc/passwd", "C:\\temp\\evil.py", "a\x00b.py", ".", ""):
+        resp = client.post(
+            "/api/analyze",
+            json={"files": [{"path": bad_path, "content": "x = 1\n"}], "language": "python"},
+        )
+        assert resp.status_code == 422, f"Expected 422 for path {bad_path!r}"
+
+    # Too many files (>32)
+    many_files = [{"path": f"f{i}.py", "content": "x = 1\n"} for i in range(33)]
+    assert client.post("/api/analyze", json={"files": many_files, "language": "python"}).status_code == 422
+
+    # Oversized file content (>200_000 chars)
+    assert (
+        client.post(
+            "/api/analyze",
+            json={"files": [{"path": "big.py", "content": "x" * 200_001}], "language": "python"},
+        ).status_code
+        == 422
+    )
+
+    # Oversized execution inputs (>256 KiB)
+    assert (
+        client.post(
+            "/api/execute",
+            json={
+                "language": "c",
+                "files": [{"path": "main.c", "content": "int main() { return 0; }\n"}],
+                "entry_file": "main.c",
+                "inputs": {"blob": "A" * (270 * 1024)},
+            },
+        ).status_code
+        == 422
+    )
+
+
+def test_docker_availability_requires_daemon_image_and_startup_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    docker_executor._clear_startup_cache()
+
+    # 1. Missing CLI
+    monkeypatch.setattr(docker_executor.shutil, "which", lambda _name: None)
+    ok, reason = docker_executor.check_docker_availability(verify_startup=True)
+    assert not ok and "Docker CLI" in reason
+
+    # 2. Daemon down
+    monkeypatch.setattr(docker_executor.shutil, "which", lambda _name: "/usr/bin/docker")
+    monkeypatch.setattr(
+        docker_executor.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Cannot connect to daemon"),
+    )
+    ok, reason = docker_executor.check_docker_availability(verify_startup=True)
+    assert not ok and "daemon" in reason.lower()
+
+    # 3. Daemon up, image missing
+    def run_no_image(cmd, **kw):  # type: ignore[no-untyped-def]
+        if cmd[:2] == ["docker", "info"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="27.0.0\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="No such image")
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", run_no_image)
+    ok, reason = docker_executor.check_docker_availability(verify_startup=True)
+    assert not ok and "image" in reason.lower()
+
+    # 4. Daemon + image present, startup probe fails
+    def run_bad_probe(cmd, **kw):  # type: ignore[no-untyped-def]
+        if cmd[:2] == ["docker", "info"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="27.0.0\n", stderr="")
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="[{}]", stderr="")
+        return subprocess.CompletedProcess(cmd, 125, stdout="", stderr="cgroups error")
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", run_bad_probe)
+    ok, reason = docker_executor.check_docker_availability(verify_startup=True)
+    assert not ok and "startup check failed" in reason.lower()
+
+    # 5. All checks pass (startup probe succeeds)
+    calls: list[list[str]] = []
+
+    def run_all_ok(cmd, **kw):  # type: ignore[no-untyped-def]
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "info"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="27.0.0\n", stderr="")
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="[{}]", stderr="")
+        assert "--network=none" in cmd
+        assert "--read-only" in cmd
+        assert "--user" in cmd and "1001:1001" in cmd
+        return subprocess.CompletedProcess(cmd, 0, stdout="vector-ready", stderr="")
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", run_all_ok)
+    ok, reason = docker_executor.check_docker_availability(verify_startup=True)
+    assert ok and reason == ""
+    assert any(c[:2] == ["docker", "run"] for c in calls)
+    docker_executor._clear_startup_cache()
+
+
+def test_docker_bounded_streaming_kills_excess_output_immediately() -> None:
+    aborted = []
+    outcome, out, err, _rc = docker_executor._run_bounded_process(
+        [sys.executable, "-I", "-c", "import sys\nwhile True:\n sys.stdout.write('A'*16384)\n sys.stdout.flush()"],
+        "",
+        timeout_sec=5.0,
+        max_output_bytes=32 * 1024,
+        on_abort=lambda: aborted.append(True),
+    )
+    assert outcome == "output_limit"
+    assert aborted == [True]
+    assert out == "" and err == ""
+
+
+def test_python_tracer_harness_rejects_invalid_json_and_path_traversal() -> None:
+    proc_json = subprocess.run(
+        [sys.executable, "-I", "-c", python_tracer.HARNESS_SCRIPT],
+        input="{not-json",
+        text=True,
+        capture_output=True,
+        timeout=5.0,
+    )
+    assert proc_json.returncode == 0
+    parsed = json.loads(proc_json.stdout)
+    assert parsed["status"] == "error"
+    assert "SANDBOX_INVALID_INPUT" in parsed["stderr"]
+
+    proc_path = subprocess.run(
+        [sys.executable, "-I", "-c", python_tracer.HARNESS_SCRIPT],
+        input=json.dumps(
+            {
+                "files": [{"path": "../outside.py", "content": "print(1)"}],
+                "entry_file": "../outside.py",
+                "inputs": {},
+            }
+        ),
+        text=True,
+        capture_output=True,
+        timeout=5.0,
+    )
+    assert proc_path.returncode == 0
+    parsed_path = json.loads(proc_path.stdout)
+    assert parsed_path["status"] == "error"
+    assert "Unsafe file path" in parsed_path["stderr"]
+
+
+def test_ws_delay_validation_and_execution_concurrency_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.routes import execute as execute_route
+
+    # Invalid stream_delay_ms rejected cleanly
+    with client.websocket_connect("/api/ws/execute") as ws:
+        ws.send_json({"stream_delay_ms": "not-a-number"})
+        msg = ws.receive_json()
+        assert msg["type"] == "error"
+        assert msg["code"] == "validation_error"
+
+    # Concurrency saturation returns 429 on REST and concurrency_limit on WS
+    monkeypatch.setattr(execute_route, "_acquire_exec_slot", lambda: False)
+    resp = client.post(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [{"path": "main.c", "content": "int main() { return 0; }\n"}],
+            "entry_file": "main.c",
+            "inputs": {},
+        },
+    )
+    assert resp.status_code == 429
+
+    with client.websocket_connect("/api/ws/execute") as ws:
+        ws.send_json(
+            {
+                "language": "c",
+                "files": [{"path": "main.c", "content": "int main() { return 0; }\n"}],
+                "entry_file": "main.c",
+                "inputs": {},
+            }
+        )
+        msg = ws.receive_json()
+        assert msg["type"] == "error"
+        assert msg["code"] == "concurrency_limit"
+
+
+def test_c_vm_detects_double_free_oom_and_allows_null_free() -> None:
+    # 1. Double free in C source must return error
+    double_free = client.post(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [
+                {
+                    "path": "df.c",
+                    "content": "#include <stdlib.h>\nint main() { int *p = (int*)malloc(32); free(p); free(p); return 0; }\n",
+                }
+            ],
+            "entry_file": "df.c",
+            "inputs": {},
+        },
+    )
+    df_trace = ExecutionTraceResponse.model_validate(double_free.json())
+    assert df_trace.status == "error"
+    assert "Double free" in df_trace.stderr
+
+    # 2. Double free in interactive heap_ops must return error
+    preset = Preset.model_validate(client.get("/api/presets/c-dynamic-memory").json())
+    df_ops = client.post(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"heap_ops": [{"op": "malloc", "id": "p1", "bytes": 32}, {"op": "free", "id": "p1"}, {"op": "free", "id": "p1"}]},
+        },
+    )
+    assert df_ops.json()["status"] == "error"
+    assert "Double free" in df_ops.json()["stderr"]
+
+    # 3. Oversized malloc triggers OOM error
+    oom = client.post(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [f.model_dump() for f in preset.files],
+            "entry_file": preset.entry_file,
+            "inputs": {"heap_ops": [{"op": "malloc", "id": "big", "bytes": 8192}]},
+        },
+    )
+    assert oom.json()["status"] == "error"
+    assert "OOM" in oom.json()["stderr"]
+
+    # 4. free(NULL) remains valid C no-op
+    null_free = client.post(
+        "/api/execute",
+        json={
+            "language": "c",
+            "files": [{"path": "nf.c", "content": "#include <stdlib.h>\nint main() { int *p = NULL; free(p); return 0; }\n"}],
+            "entry_file": "nf.c",
+            "inputs": {},
+        },
+    )
+    assert null_free.json()["status"] == "ok"
+
+
+def test_binary_search_stack_sorting_and_order_edge_cases() -> None:
+    # Binary search miss, empty array, negative numbers, duplicates
+    bs = Preset.model_validate(client.get("/api/presets/binary-search-lab").json())
+    for inputs, expected_sub in (
+        ({"arr": [2, 5, 8, 12, 16, 23], "key": 99}, "index=-1"),
+        ({"arr": [], "key": 5}, "index=-1"),
+        ({"arr": [-10, -5, 0, 7], "key": -5}, "index=1"),
+        ({"arr": [2, 5, 5, 5, 16], "key": 5}, "Found key=5 at index="),
+    ):
+        res = client.post(
+            "/api/execute",
+            json={"language": "python", "files": [f.model_dump() for f in bs.files], "entry_file": bs.entry_file, "inputs": inputs, "mode": "local"},
+        ).json()
+        assert res["status"] == "ok"
+        assert expected_sub in res["stdout"]
+
+    # Stack & Queue underflow + strings
+    sq = Preset.model_validate(client.get("/api/presets/stack-queue-sim").json())
+    sq_res = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in sq.files],
+            "entry_file": sq.entry_file,
+            "inputs": {"ops": ["pop", "dequeue", "push:alpha", "enqueue:beta"]},
+            "mode": "local",
+        },
+    ).json()
+    assert sq_res["status"] == "ok"
+    assert "Final stack=['alpha'] queue=['beta']" in sq_res["stdout"]
+
+    # Order app custom customer / SKU / qty / coupon
+    ord_p = Preset.model_validate(client.get("/api/presets/order-transaction-app").json())
+    ord_res = client.post(
+        "/api/execute",
+        json={
+            "language": "python",
+            "files": [f.model_dump() for f in ord_p.files],
+            "entry_file": ord_p.entry_file,
+            "inputs": {"user_token": "tok_bob_std", "item_id": "SKU-999", "qty": 2, "coupon": ""},
+            "mode": "local",
+        },
+    ).json()
+    assert ord_res["status"] == "ok"
+    assert "Order ORD-1002 saved total=2242.0" in ord_res["stdout"]
+
+
+def test_export_html_prototype_keys_and_regression_strings() -> None:
+    crafted_graph = SAMPLE_BINARY_SEARCH_GRAPH.model_copy(deep=True)
+    crafted_graph.nodes[0] = crafted_graph.nodes[0].model_copy(
+        update={
+            "id": "constructor",
+            "file_path": "toString",
+            "label": 'quoted "id" & <script>alert(1)</script>',
+        }
+    )
+    crafted_graph.root_node_id = "constructor"
+    crafted_graph.impact_map["constructor"] = ImpactEntry(upstream=[], downstream=[])
+    html_resp = client.post(
+        "/api/export",
+        json={
+            "format": "html",
+            "title": 'Audit <img src=x onerror="alert(1)"> & "Quote"',
+            "graph": crafted_graph.model_dump(),
+            "files": [{"path": "toString", "content": "</script><b onclick='evil()'>hi</b>", "language": "python"}],
+        },
+    )
+    assert html_resp.status_code == 200
+    body = html_resp.text
+    assert "new Map(" in body
+    assert "Object.hasOwn(" in body
+    assert "\\u003c/script\\u003e" in body
+    assert "<img src=x" not in body
+
+
+def test_combined_output_limit_and_pure_tracer_comparison_eval(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Combined stdout + stderr across both streams cannot exceed max_output_bytes.
+    aborted = []
+    outcome, out_s, err_s, _rc = docker_executor._run_bounded_process(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            (
+                "import sys\n"
+                "for _ in range(10):\n"
+                "    sys.stdout.write('A'*4096); sys.stdout.flush()\n"
+                "    sys.stderr.write('B'*4096); sys.stderr.flush()\n"
+            ),
+        ],
+        "",
+        timeout_sec=5.0,
+        max_output_bytes=24 * 1024,
+        on_abort=lambda: aborted.append(True),
+    )
+    assert outcome == "output_limit"
+    assert aborted == [True]
+    assert out_s == "" and err_s == ""
+
+    # Side-effecting call inside `if pop_once() == 1:` must run exactly once during sys.settrace.
+    trace = python_tracer.execute_python_isolated(
+        files=[
+            CodeFile(
+                path=".hidden.py",
+                content=(
+                    "items = [1]\n"
+                    "def pop_once():\n"
+                    "    return items.pop()\n"
+                    "if pop_once() == 1:\n"
+                    "    print('POPPED_ONCE', len(items))\n"
+                ),
+            )
+        ],
+        entry_file=".hidden.py",
+        inputs={},
+        max_steps=100,
+        node_spans=[],
+    )
+    assert trace.status == "ok"
+    assert "POPPED_ONCE 0" in trace.stdout
+    assert all(st.file_path == ".hidden.py" for st in trace.steps)
 

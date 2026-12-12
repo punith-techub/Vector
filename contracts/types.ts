@@ -304,6 +304,8 @@ export interface HealthResponse {
   version: string;
   sandbox_modes: SandboxMode[] | string[];
   docker_available: boolean;
+  sandbox_startup_verified?: boolean;
+  docker_reason?: string | null;
   routes: {
     analyze?: boolean;
     execute?: boolean;
