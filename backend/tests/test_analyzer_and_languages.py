@@ -138,3 +138,32 @@ def test_abstraction_levels_progressive_detail() -> None:
         counts.append(len(resp.json()["nodes"]))
 
     assert counts[0] <= counts[1] <= counts[2]
+
+
+def test_fortran_matrix_preset_has_no_spurious_keyword_nodes() -> None:
+    preset = get_preset("enterprise-multilang")
+    assert preset is not None
+    fortran_file = next(f for f in preset.files if f.path == "matrix.f90")
+    parsed = get_adapter("fortran").parse_file(fortran_file.path, fortran_file.content, is_root=True)
+    fn_labels = [n.label for n in parsed.nodes if n.kind == "function"]
+    assert fn_labels == [
+        "PROGRAM MATRIX_KERNEL",
+        "SUBROUTINE MATMUL_TILE",
+        "FUNCTION TRACE_NORM",
+    ]
+    assert not any(
+        any(tok in n.id for tok in ("program_1", "program_13", "subroutine_15", "subroutine_28", "function_30", "function_38"))
+        for n in parsed.nodes
+    )
+
+
+def test_java_order_service_detects_sql_declaration_db_edge() -> None:
+    preset = get_preset("enterprise-multilang")
+    assert preset is not None
+    java_file = next(f for f in preset.files if f.path == "OrderService.java")
+    parsed = get_adapter("java").parse_file(java_file.path, java_file.content, is_root=True)
+    assert any(n.kind == "external" and n.id == "ext:OrderService_db" for n in parsed.nodes)
+    assert any(
+        e.kind == "uses_db" and e.source == "OrderService.persistOrder" and e.target == "ext:OrderService_db"
+        for e in parsed.edges
+    )
