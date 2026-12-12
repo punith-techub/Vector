@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import Editor, { type OnMount } from '@monaco-editor/react'
 import { Crosshair, FileDiff, FileCode2, FlaskConical } from 'lucide-react'
 import type {
@@ -10,7 +10,7 @@ import type {
 } from '../../../../contracts/types'
 import { CodeDiffModal } from './CodeDiffModal'
 import { FileTabBar } from './FileTabBar'
-import { ensureEditorStyles, findNarrowestNode, monacoLanguage, samePath } from './editorSync'
+import { ensureEditorStyles, findNarrowestNode, monacoLanguage, runBlockedReason, samePath } from './editorSync'
 import { registerPendingEditFlusher } from './pendingEdits'
 import {
   isWorkspaceAnalyzing, readWorkspaceFiles, useWorkspaceBaselineTrace, useWorkspaceGraph,
@@ -298,8 +298,11 @@ export function CodeEditorPanel({
     editor.focus()
   }
 
+  const blockedReason = runBlockedReason(canRunSandbox, runDisabledReason)
+  const runReasonId = useId()
+
   async function runSandbox() {
-    if (!canRunSandbox || running) return
+    if (blockedReason || running) return
     flushAll()
     setRunning(true)
     try {
@@ -352,8 +355,10 @@ export function CodeEditorPanel({
             title="Select the node's lines to edit them"><Crosshair size={12} /> Focus</button>
           <button type="button" className="button !min-h-[26px] !px-2" onClick={() => { flushAll(); setDiffOpen(true) }}
             title="Compare original vs edited code"><FileDiff size={12} /> Diff{dirtyPaths.size ? ' (' + dirtyPaths.size + ')' : ''}</button>
-          <button type="button" className="button !min-h-[26px] !px-2" disabled={running || !canRunSandbox} onClick={() => void runSandbox()}
-            title={!canRunSandbox ? (runDisabledReason || 'Execution is disabled by the workspace safety gate.') : 'Run the current code in the sandbox'}><FlaskConical size={12} /> {running ? 'Running…' : 'Test Edit in Sandbox'}</button>
+          <button type="button" className="button !min-h-[26px] !px-2" disabled={running || !!blockedReason} onClick={() => void runSandbox()}
+            data-run-gate={blockedReason ? 'closed' : 'open'} aria-describedby={blockedReason ? runReasonId : undefined}
+            title={blockedReason ?? 'Run the current code in the sandbox'}><FlaskConical size={12} /> {running ? 'Running…' : 'Test Edit in Sandbox'}</button>
+          {blockedReason && <span id={runReasonId} className="sr-only">Run unavailable: {blockedReason}</span>}
         </span>
       </div>
       <div className="min-h-0 flex-1">

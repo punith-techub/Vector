@@ -650,3 +650,178 @@ describe('BottleneckPanel', () => {
     expect(useAiSession.getState().advice).toBeNull()
   })
 })
+
+// ---------------------------------------------------------------------------
+// Revision-scoped AI requests and the central Run gate (Phase 7 integration review)
+// ---------------------------------------------------------------------------
+describe('AI requests are scoped to the workspace, not to runs or playback', () => {
+  const answer = {
+    answer: 'Orders start in `handle_create_order` [api.py:12].',
+    citations: [{ file_path: 'api.py', line: 12, node_id: 'api.handle_create_order' }],
+    ai_mode: 'deterministic_fallback',
+  }
+  const groups = { groups: [{ id: 'g1', label: 'Checkout', description: 'd', node_ids: ['api.py'], abstraction_level: 1 }], ai_mode: 'deterministic_fallback' }
+  const advice = { summary: 'ADVICE_FOR_RUN', items: [], citations: [], ai_mode: 'deterministic_fallback' }
+
+  /** fetch stub whose replies are released by the test, one per call, in call order. */
+  function deferredFetch() {
+    const calls: Array<{ url: string; signal: AbortSignal; resolve: (r: Response) => void }> = []
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init?: RequestInit) =>
+      new Promise<Response>((resolve) => { calls.push({ url, signal: init?.signal as AbortSignal, resolve }) })))
+    return calls
+  }
+  function loadWorkspace(id: string) {
+    const preset = { id, title: id, category: 'x', language: 'python', files, entry_file: 'api.py',
+      default_inputs: {}, input_schema: { fields: [] }, description: '' }
+    act(() => {
+      useWorkspaceStore.setState({ preset, originalFiles: structuredClone(files), files } as never)
+    })
+  }
+  type Counters = { playbackEpoch: number; workspaceRevision: number; sourceRevision: number }
+  const bump = (patch: (s: Counters) => Partial<Counters>) => act(() => {
+    useWorkspaceStore.setState(patch(useWorkspaceStore.getState() as never) as never)
+  })
+  const chat = () => <AIChatPanel graph={graph} trace={null} selectedNodeId={null}
+    workspaceRevision={useWorkspaceStore.getState().playbackEpoch} onJumpToNode={vi.fn()} onApplySuggestedCode={vi.fn()} />
+
+  it('keeps the conversation and in-flight answer across Run / Restart / input changes', async () => {
+    const calls = deferredFetch()
+    loadWorkspace('order-transaction-app')
+    await render(chat())
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    expect(useAiSession.getState().pending).toBe(true)
+
+    // What a run, a restart and an input change do to the store (playbackEpoch/workspaceRevision bump).
+    bump((s) => ({ playbackEpoch: s.playbackEpoch + 1, workspaceRevision: s.workspaceRevision + 1 }))
+    await render(chat()) // App re-renders with the new epoch as workspaceRevision
+    bump((s) => ({ playbackEpoch: s.playbackEpoch + 1 }))
+    await render(chat())
+
+    expect(calls[0]!.signal.aborted).toBe(false)
+    expect(container.querySelectorAll('[data-role="user"]').length).toBe(1)
+    await act(async () => calls[0]!.resolve(jsonResponse(answer)))
+    await flush()
+    expect(container.textContent).toContain('Orders start in')
+    expect(useAiSession.getState().pending).toBe(false)
+  })
+
+  it('switching preset aborts chat and grouping in flight and drops their late replies', async () => {
+    const calls = deferredFetch()
+    loadWorkspace('order-transaction-app')
+    await render(chat())
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    await act(async () => buttonByText('Name groups with AI').click())
+    expect(calls.map((c) => c.url)).toEqual(['/api/ai/chat', '/api/ai/group'])
+
+    loadWorkspace('c-dynamic-memory')
+    expect(calls.every((c) => c.signal.aborted)).toBe(true)
+    expect(useAiSession.getState()).toMatchObject({ messages: [], pending: false, groupsPending: false, groups: null })
+
+    await act(async () => {
+      calls[0]!.resolve(jsonResponse({ ...answer, answer: 'STALE_CHAT' }))
+      calls[1]!.resolve(jsonResponse(groups))
+    })
+    await flush()
+    expect(container.textContent).not.toContain('STALE_CHAT')
+    expect(useAiSession.getState()).toMatchObject({ messages: [], groups: null })
+  })
+
+  it('reloading the same preset is a new workspace too (edits were discarded)', async () => {
+    const calls = deferredFetch()
+    loadWorkspace('order-transaction-app')
+    await render(chat())
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    loadWorkspace('order-transaction-app') // same id, fresh originalFiles
+    expect(calls[0]!.signal.aborted).toBe(true)
+    expect(useAiSession.getState().messages).toEqual([])
+  })
+
+  it('discards a reply whose source changed in flight, says so, and does not get stuck', async () => {
+    const calls = deferredFetch()
+    loadWorkspace('order-transaction-app')
+    await render(chat())
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    bump((s) => ({ sourceRevision: s.sourceRevision + 1 })) // the user edited the code meanwhile
+    await act(async () => calls[0]!.resolve(jsonResponse({ ...answer, answer: 'OLD_SOURCE_ANSWER' })))
+    await flush()
+    expect(container.textContent).not.toContain('OLD_SOURCE_ANSWER')
+    expect(container.textContent).toContain('The code changed while I was answering')
+    expect(useAiSession.getState().pending).toBe(false)
+
+    await act(async () => buttonByText('Explain customer-transaction flow').click())
+    await act(async () => calls[1]!.resolve(jsonResponse(answer)))
+    await flush()
+    expect(container.textContent).toContain('Orders start in')
+  })
+
+  const run1 = trace([report('pricing.py', 10, 'high', 'pricing.compute_order_total', 400)], 3)
+  const run2 = trace([report('pricing.py', 10, 'high', 'pricing.compute_order_total', 200)], 3)
+  const bottleneckPanel = (t: ExecutionTraceResponse) =>
+    <BottleneckPanel bottlenecks={t.bottlenecks} baselineTrace={null} currentTrace={t} onJumpToNode={vi.fn()} />
+
+  it('bottleneck advice survives a playback restart', async () => {
+    const calls = deferredFetch()
+    loadWorkspace('order-transaction-app')
+    await render(bottleneckPanel(run1))
+    await act(async () => buttonByText('Explain with AI').click())
+    bump((s) => ({ playbackEpoch: s.playbackEpoch + 1 }))
+    expect(calls[0]!.signal.aborted).toBe(false)
+    await act(async () => calls[0]!.resolve(jsonResponse(advice)))
+    await flush()
+    expect(container.textContent).toContain('ADVICE_FOR_RUN')
+  })
+
+  it('advice for an older run is dropped and the button is released', async () => {
+    const calls = deferredFetch()
+    loadWorkspace('order-transaction-app')
+    await render(bottleneckPanel(run1))
+    await act(async () => buttonByText('Explain with AI').click())
+    await render(bottleneckPanel(run2)) // a new run finished while the advice was in flight
+    await act(async () => calls[0]!.resolve(jsonResponse(advice)))
+    await flush()
+    expect(container.textContent).not.toContain('ADVICE_FOR_RUN')
+    expect(useAiSession.getState().advicePending).toBe(false)
+    expect(buttonByText('Explain with AI').disabled).toBe(false)
+  })
+})
+
+describe('CodeEditorPanel reflects the central Run gate', () => {
+  const editedApi2 = files[0]!.content.replace('# api line 7', 'total = qty * 3')
+  const edited = files.map((f) => (f.path === 'api.py' ? { ...f, content: editedApi2 } : f))
+  const runButtons = () => [...container.querySelectorAll('button')].filter((b) => b.textContent?.includes('Test Edit in Sandbox'))
+
+  it('announces the reason (toolbar + visible in the Diff modal) and re-enables when the gate opens', async () => {
+    const onRunSandbox = vi.fn()
+    const reason = 'Edited source requires a sandbox that guarantees Docker isolation.'
+    await render(<CodeEditorPanel {...editorProps({ files: edited, originalFiles: files, onRunSandbox,
+      canRunSandbox: false, runDisabledReason: reason })} />)
+    const toolbar = runButtons()[0]!
+    expect(toolbar.dataset.runGate).toBe('closed')
+    const describedBy = toolbar.getAttribute('aria-describedby')
+    expect(describedBy && document.getElementById(describedBy)?.textContent).toContain(reason)
+
+    await act(async () => buttonByText('Diff').click())
+    const note = byTestId('run-gate-reason')
+    expect(note).toHaveLength(1)
+    expect(note[0]!.textContent).toContain(reason)
+    const modalRun = runButtons()[1]!
+    expect(modalRun.getAttribute('aria-describedby')).toBe(note[0]!.id)
+    await act(async () => modalRun.click())
+    expect(onRunSandbox).not.toHaveBeenCalled()
+
+    await render(<CodeEditorPanel {...editorProps({ files: edited, originalFiles: files, onRunSandbox, canRunSandbox: true })} />)
+    expect(byTestId('run-gate-reason')).toHaveLength(0)
+    runButtons().forEach((b) => {
+      expect(b.disabled).toBe(false)
+      expect(b.dataset.runGate).toBe('open')
+      expect(b.hasAttribute('aria-describedby')).toBe(false)
+    })
+    await act(async () => runButtons()[1]!.click())
+    expect(onRunSandbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to a generic reason when the host gives none', async () => {
+    await render(<CodeEditorPanel {...editorProps({ canRunSandbox: false, runDisabledReason: '  ' })} />)
+    expect(runButtons()[0]!.title).toBe('Execution is disabled by the workspace safety gate.')
+  })
+})

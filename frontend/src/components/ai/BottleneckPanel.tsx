@@ -7,7 +7,7 @@ import type {
 } from '../../../../contracts/types'
 import { RuntimeDeltaCard } from '../editor/CodeDiffModal'
 import { formatBytes, formatMicros, normalizePath, traceStats } from '../editor/editorSync'
-import { readWorkspaceScope, useWorkspaceGraph } from '../editor/workspaceBridge'
+import { useWorkspaceGraph } from '../editor/workspaceBridge'
 import { ModeBadge } from './AIChatPanel'
 import { aiApi } from './aiApi'
 import { startAiRequest, useAiSession } from './aiSessionStore'
@@ -48,13 +48,9 @@ export function BottleneckPanel({ bottlenecks, baselineTrace, currentTrace, onJu
   async function explain() {
     if (!currentTrace || useAiSession.getState().advicePending) return
     const targetTrace = currentTrace
-    const startedScope = readWorkspaceScope()
     const req = startAiRequest()
-    const isCurrent = () => {
-      if (req.signal.aborted || useAiSession.getState().revision !== req.revision) return false
-      const live = readWorkspaceScope()
-      return live.presetId === startedScope.presetId && live.epoch === startedScope.epoch && latestTrace.current === targetTrace
-    }
+    // Advice is only valid for the run it explains: same workspace, same source, same trace.
+    const isCurrent = () => req.status() === 'current' && latestTrace.current === targetTrace
     useAiSession.setState({ advicePending: true, adviceError: null })
     try {
       const result = await aiApi.bottlenecks({ trace: targetTrace, graph }, req.signal)
@@ -65,9 +61,8 @@ export function BottleneckPanel({ bottlenecks, baselineTrace, currentTrace, onJu
       useAiSession.setState({ adviceError: error instanceof Error ? error.message : 'AI advice failed.' })
     } finally {
       req.finish()
-      if (isCurrent()) {
-        useAiSession.setState({ advicePending: false })
-      }
+      // Always release the button unless a workspace switch already reset the session.
+      if (req.ownsSession()) useAiSession.setState({ advicePending: false })
     }
   }
 

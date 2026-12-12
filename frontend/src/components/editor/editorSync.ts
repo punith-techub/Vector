@@ -142,3 +142,11 @@ export function ensureEditorStyles(): void {
   style.textContent = STYLES
   document.head.append(style)
 }
+
+export const DEFAULT_RUN_DISABLED_REASON = 'Execution is disabled by the workspace safety gate.'
+
+/** Why the central execution gate blocks Run, or null when Run is allowed. */
+export function runBlockedReason(canRunSandbox: boolean, runDisabledReason?: string | null): string | null {
+  if (canRunSandbox) return null
+  return runDisabledReason?.trim() || DEFAULT_RUN_DISABLED_REASON
+}

@@ -31,6 +31,7 @@ from app.ai.context_packer import (
     GROUNDING_RULE,
     citation_for_node,
     clip,
+    language_scope,
     match_question_nodes,
     node_index,
     normalize_path,
@@ -54,13 +55,6 @@ _WORKFLOW_EDGE_KINDS = ("calls", "uses_db", "uses_api", "data_flow", "imports")
 _NARRATIVE_KINDS = ("function", "class", "external")
 
 _IMPACT_RE = re.compile(r"\b(break|breaks|impact|affect|affects|depend|depends|dependent|dependency|dependencies|relies|rely|upstream|downstream|who calls|callers?|edit|modify|change|changing|ripple)\b")
-# Language words -> file extensions, so "the COBOL program" resolves to payroll.cob (PS-02 #05).
-_LANGUAGE_FILES = {
-    "cobol": (".cob", ".cbl"),
-    "fortran": (".f90", ".f"),
-    "java": (".java",),
-    "python": (".py",),
-}
 _PERF_RE = re.compile(r"\b(slow|slower|bottleneck|hotspot|hot|ram|memory|heap|leak|leaks|fast|faster|perf|performance|time|optimi[sz]e|cpu|alloc|malloc|realloc|fragment)\w*")
 _FLOW_RE = re.compile(r"\b(flow|workflow|walk|path|transaction|request|pipeline|happens|sequence|steps?|order of|end[- ]to[- ]end|how does)\b")
 _OVERVIEW_RE = re.compile(r"\b(overview|summar\w*|architecture|structure|what is this|what does this|project)\b")
@@ -101,12 +95,11 @@ def _target_node(
         return index[selected_node_id], "referential"  # "this function" means the selection
     if matched:
         return matched[0], "question"
-    q = question.lower()
-    for word, exts in _LANGUAGE_FILES.items():
-        if re.search(rf"\b{word}\b", q):
-            modules = [n for n in graph.nodes if n.kind == "module" and normalize_path(n.file_path).lower().endswith(exts)]
-            if modules:
-                return modules[0], "question"
+    scope = language_scope(graph, question)
+    if scope:  # "the COBOL program" with no name in it -> that language's module
+        in_scope = [n for n in graph.nodes if normalize_path(n.file_path) in scope]
+        modules = [n for n in in_scope if n.kind == "module"] or in_scope
+        return modules[0], "question"
     if selected_node_id in index:
         return index[selected_node_id], "selected"
     return None, "none"
@@ -412,6 +405,9 @@ def answer(request: AIChatRequest) -> AIChatResponse:
         return fallback
     text = data.get("answer")
     citations = validate_citations(data.get("citations"), request.graph)
+    scope = language_scope(request.graph, request.question)
+    if scope:  # the question named a language: citations must come from that language's files
+        citations = [c for c in citations if normalize_path(c.file_path) in scope]
     if not isinstance(text, str) or not text.strip() or not citations:
         logger.info("Chat fallback: Gemini answer missing or ungrounded")
         return fallback

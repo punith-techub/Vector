@@ -23,15 +23,32 @@ interface WorkspaceView {
   originalFiles?: CodeFile[]
   analyzing?: boolean
   analysisPending?: boolean // Jeevan's debounced-analysis flag (absent on main's store)
-  playbackEpoch?: number
+  sourceRevision?: number // bumps on every source edit (not on runs or playback)
 }
 
 function view(state: unknown): WorkspaceView {
   return (state ?? {}) as WorkspaceView
 }
 
-export const useWorkspacePresetId = () => useWorkspaceStore((s) => view(s).preset?.id ?? null)
-export const useWorkspaceEpoch = () => useWorkspaceStore((s) => view(s).playbackEpoch ?? 0)
+// Workspace identity. The store replaces `originalFiles` (a fresh clone) exactly when a preset
+// is loaded, a source file is imported or the workspace is reset; edits, runs, restarts and
+// playback never touch it. `playbackEpoch` / `workspaceRevision` are NOT usable here: they also
+// bump on every run, restart, edit and input change, which would wipe the chat mid-session.
+const workspaceIds = new WeakMap<object, number>()
+let nextWorkspaceId = 1
+
+function workspaceKeyOf(state: WorkspaceView): string | null {
+  if (!state.preset) return null
+  const anchor: object = state.originalFiles ?? state.preset
+  let id = workspaceIds.get(anchor)
+  if (id === undefined) {
+    id = nextWorkspaceId++
+    workspaceIds.set(anchor, id)
+  }
+  return (state.preset.id ?? '') + '#' + id
+}
+
+export const useWorkspaceKey = () => useWorkspaceStore((s) => workspaceKeyOf(view(s)))
 export const useWorkspaceGraph = () => useWorkspaceStore((s) => view(s).graph ?? null)
 export const useWorkspaceTrace = () => useWorkspaceStore((s) => view(s).trace ?? null)
 export const useWorkspaceBaselineTrace = () => useWorkspaceStore((s) => view(s).baselineTrace ?? null)
@@ -44,24 +61,25 @@ export function readWorkspaceFiles(): CodeFile[] | undefined {
   return view(useWorkspaceStore.getState()).files
 }
 
-export function readWorkspaceScope(): { presetId: string | null; epoch: number } {
-  const state = view(useWorkspaceStore.getState())
-  return { presetId: state.preset?.id ?? null, epoch: state.playbackEpoch ?? 0 }
+/** What an AI response is valid for: the workspace it was asked in and the source revision. */
+export interface WorkspaceScope {
+  workspaceKey: string | null
+  sourceRevision: number
 }
 
-/** Subscribe to preset/session resets so in-flight AI work can abort across tab switches. */
-export function subscribeWorkspaceSessionReset(onReset: () => void): () => void {
-  let lastPresetId = view(useWorkspaceStore.getState()).preset?.id ?? null
-  let lastEpoch = view(useWorkspaceStore.getState()).playbackEpoch ?? 0
+export function readWorkspaceScope(): WorkspaceScope {
+  const state = view(useWorkspaceStore.getState())
+  return { workspaceKey: workspaceKeyOf(state), sourceRevision: state.sourceRevision ?? 0 }
+}
+
+/** Fires when the user switches workspace (preset load, source import, reset) - not on runs. */
+export function subscribeWorkspaceSwitch(onSwitch: () => void): () => void {
+  let last = workspaceKeyOf(view(useWorkspaceStore.getState()))
   return useWorkspaceStore.subscribe((nextState) => {
-    const next = view(nextState)
-    const nextPresetId = next.preset?.id ?? null
-    const nextEpoch = next.playbackEpoch ?? 0
-    if (nextPresetId !== lastPresetId || nextEpoch !== lastEpoch) {
-      lastPresetId = nextPresetId
-      lastEpoch = nextEpoch
-      onReset()
-    }
+    const next = workspaceKeyOf(view(nextState))
+    if (next === last) return
+    last = next
+    onSwitch()
   })
 }
 

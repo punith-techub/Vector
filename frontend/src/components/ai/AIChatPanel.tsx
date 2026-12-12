@@ -7,11 +7,9 @@ import type {
   GraphNode,
 } from '../../../../contracts/types'
 import { findNarrowestNode, samePath, spliceLines } from '../editor/editorSync'
-import {
-  readWorkspaceScope, useWorkspaceEpoch, useWorkspaceFiles, useWorkspacePresetId,
-} from '../editor/workspaceBridge'
+import { useWorkspaceFiles, useWorkspaceKey } from '../editor/workspaceBridge'
 import { aiApi } from './aiApi'
-import { startAiRequest, useAiSession, type ChatMessage } from './aiSessionStore'
+import { STALE_SOURCE_NOTE, startAiRequest, useAiSession, type ChatMessage } from './aiSessionStore'
 import { ImpactSummaryCard } from './ImpactSummaryCard'
 
 export interface AIChatPanelProps {
@@ -20,6 +18,11 @@ export interface AIChatPanelProps {
   selectedNodeId: string | null
   onJumpToNode: (nodeId: string) => void
   onApplySuggestedCode: (path: string, content: string) => void
+  /**
+   * Accepted for host compatibility but not used: the panel scopes requests to the store's
+   * workspace identity and source revision itself. (App passes `playbackEpoch` here, which
+   * also changes on every run/restart and must not wipe the conversation.)
+   */
   workspaceRevision?: number
 }
 
@@ -85,44 +88,25 @@ function MessageBody({ message, graph, onJump }: { message: ChatMessage; graph: 
 
 /** Natural-language Q&A grounded in the verified graph, with citation pills and impact summary. */
 export function AIChatPanel({
-  graph, trace, selectedNodeId, onJumpToNode, onApplySuggestedCode, workspaceRevision,
+  graph, trace, selectedNodeId, onJumpToNode, onApplySuggestedCode,
 }: AIChatPanelProps) {
   const { messages, pending, groups, groupsFor, groupsPending, push, syncScope, clearChat } = useAiSession()
   const files = useWorkspaceFiles()
-  const storePresetId = useWorkspacePresetId()
-  const storeEpoch = useWorkspaceEpoch()
+  const workspaceKey = useWorkspaceKey()
   const [question, setQuestion] = useState('')
   const [openGroup, setOpenGroup] = useState<string | null>(null)
   const listEnd = useRef<HTMLDivElement>(null)
   const nodesById = new Map((graph?.nodes ?? []).map((n) => [n.id, n]))
-  const activeProject = storePresetId ?? graph?.project_id ?? null
-  const scopeKey = activeProject !== null || workspaceRevision !== undefined
-    ? `${activeProject ?? ''}:${storeEpoch}:${workspaceRevision ?? 0}`
-    : null
-  const latestScope = useRef(scopeKey)
-  latestScope.current = scopeKey
+  // The store's workspace identity when there is one; hosts without the store fall back to the
+  // graph's project. `workspaceRevision` is deliberately ignored (see AIChatPanelProps).
+  const scopeKey = workspaceKey ?? graph?.project_id ?? null
 
   useEffect(() => { syncScope(scopeKey) }, [scopeKey, syncScope])
   useEffect(() => { listEnd.current?.scrollIntoView?.({ block: 'end' }) }, [messages.length, pending])
 
-  function isRequestCurrent(req: ReturnType<typeof startAiRequest>, startedScope: {
-    scopeKey: string | null
-    presetId: string | null
-    epoch: number
-  }): boolean {
-    if (req.signal.aborted || useAiSession.getState().revision !== req.revision) return false
-    const live = readWorkspaceScope()
-    if (live.presetId !== startedScope.presetId || live.epoch !== startedScope.epoch) return false
-    if (latestScope.current !== null && startedScope.scopeKey !== null && latestScope.current !== startedScope.scopeKey) {
-      return false
-    }
-    return true
-  }
-
   async function ask(text: string) {
     const trimmed = text.trim()
     if (!trimmed || !graph || useAiSession.getState().pending) return
-    const startedScope = { scopeKey, ...readWorkspaceScope() }
     const req = startAiRequest()
     push({ role: 'user', text: trimmed, nodeId: selectedNodeId })
     setQuestion('')
@@ -134,36 +118,35 @@ export function AIChatPanel({
         ...(trace ? { trace } : {}),
         ...(selectedNodeId ? { selected_node_id: selectedNodeId } : {}),
       }, req.signal)
-      if (!isRequestCurrent(req, startedScope)) return
-      push({ role: 'assistant', text: response.answer, citations: response.citations, aiMode: response.ai_mode, nodeId: selectedNodeId })
+      const status = req.status()
+      if (status === 'cancelled') return
+      if (status === 'source-changed') push({ role: 'error', text: STALE_SOURCE_NOTE })
+      else push({ role: 'assistant', text: response.answer, citations: response.citations, aiMode: response.ai_mode, nodeId: selectedNodeId })
     } catch (error) {
-      if (!isRequestCurrent(req, startedScope)) return
+      if (req.status() === 'cancelled') return
       push({ role: 'error', text: error instanceof Error ? error.message : 'The AI request failed.' })
     } finally {
       req.finish()
-      if (isRequestCurrent(req, startedScope)) {
-        useAiSession.setState({ pending: false })
-      }
+      if (req.ownsSession()) useAiSession.setState({ pending: false })
     }
   }
 
   async function nameGroups() {
     if (!graph || useAiSession.getState().groupsPending) return
-    const startedScope = { scopeKey, ...readWorkspaceScope() }
     const req = startAiRequest()
     useAiSession.setState({ groupsPending: true })
     try {
       const result = await aiApi.group(graph, req.signal)
-      if (!isRequestCurrent(req, startedScope)) return
-      useAiSession.setState({ groups: result, groupsFor: graph.project_id + ':' + graph.root_node_id })
+      const status = req.status()
+      if (status === 'cancelled') return
+      if (status === 'source-changed') push({ role: 'error', text: STALE_SOURCE_NOTE })
+      else useAiSession.setState({ groups: result, groupsFor: graph.project_id + ':' + graph.root_node_id })
     } catch (error) {
-      if (!isRequestCurrent(req, startedScope)) return
+      if (req.status() === 'cancelled') return
       push({ role: 'error', text: error instanceof Error ? error.message : 'Grouping failed.' })
     } finally {
       req.finish()
-      if (isRequestCurrent(req, startedScope)) {
-        useAiSession.setState({ groupsPending: false })
-      }
+      if (req.ownsSession()) useAiSession.setState({ groupsPending: false })
     }
   }
 

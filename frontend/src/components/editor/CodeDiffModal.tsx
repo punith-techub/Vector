@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react'
 import { FlaskConical, RotateCcw, Sparkles, X } from 'lucide-react'
 import type { CodeFile, CodeGraphResponse, ExecutionTraceResponse } from '../../../../contracts/types'
 import { aiApi, type ExplainDiffResponse } from '../ai/aiApi'
 import {
-  formatBytes, formatMs, monacoLanguage, samePath, signed, traceStats, type TraceStats,
+  formatBytes, formatMs, monacoLanguage, runBlockedReason, samePath, signed, traceStats, type TraceStats,
 } from './editorSync'
 
 export interface CodeDiffModalProps {
@@ -99,6 +99,7 @@ export function CodeDiffModal({
   const closeButton = useRef<HTMLButtonElement>(null)
   const explainAbort = useRef<AbortController | null>(null)
   const explainRevision = useRef(0)
+  const runReasonId = useId()
 
   useEffect(() => {
     if (!open) return
@@ -130,7 +131,8 @@ export function CodeDiffModal({
   const file = changed.find((f) => samePath(f.path, path)) ?? null
   const baseline = traceStats(baselineTrace)
   const current = traceStats(currentTrace)
-  const runAllowed = canRunSandbox && !running
+  const blockedReason = runBlockedReason(canRunSandbox, runDisabledReason)
+  const runAllowed = !blockedReason && !running
 
   async function explain() {
     explainAbort.current?.abort()
@@ -211,7 +213,8 @@ export function CodeDiffModal({
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">Runtime &amp; memory delta</h3>
             <button type="button" className="button ml-auto" disabled={!runAllowed}
-              title={!canRunSandbox ? (runDisabledReason || 'Execution is disabled by the workspace safety gate.') : 'Run the current code in the sandbox'}
+              data-run-gate={blockedReason ? 'closed' : 'open'} aria-describedby={blockedReason ? runReasonId : undefined}
+              title={blockedReason ?? 'Run the current code in the sandbox'}
               onClick={() => { if (runAllowed) onRunSandbox() }}>
               <FlaskConical size={13} /> {running ? 'Running…' : 'Test Edit in Sandbox'}
             </button>
@@ -219,6 +222,13 @@ export function CodeDiffModal({
               <Sparkles size={13} /> {explaining ? 'Explaining…' : 'Explain change with AI'}
             </button>
           </div>
+          {blockedReason && (
+            // The modal covers the host's status line, so the gate's reason must be visible here.
+            <p id={runReasonId} role="status" data-testid="run-gate-reason"
+              className="rounded border border-[var(--warning)]/40 px-2 py-1 text-xs text-[var(--warning)]">
+              Run unavailable: {blockedReason}
+            </p>
+          )}
           <RuntimeDeltaCard baseline={baseline} current={current} />
           {baseline && !current && (
             <p className="text-xs text-[var(--muted)]">

@@ -60,8 +60,28 @@ _STOP_WORDS = {
     "break", "breaks", "depend", "depends", "slow", "using", "high", "ram", "memory", "flow",
     "workflow", "use", "uses", "who", "calls", "call", "if", "is", "it", "my", "me", "of",
     "on", "in", "to", "a", "an", "or", "be", "do", "i", "you", "we", "our", "your",
-    "program", "programs", "dependency", "dependencies", "rely", "relies",
+    "dependency", "dependencies", "rely", "relies",
 }
+
+# Generic construct words ("the COBOL *program*", "this *subroutine*"). They also occur in
+# analyzer labels (Fortran nodes are labelled "PROGRAM MATRIX_KERNEL"), so they count only as
+# weak evidence: a real name always outranks them and they never override a named language.
+_CONSTRUCT_WORDS = {
+    "program", "programs", "subroutine", "subroutines", "procedure", "procedures",
+    "paragraph", "paragraphs", "division", "divisions", "section", "sections",
+    "method", "methods", "routine", "routines",
+}
+
+# Language words -> source extensions. When a question names a language, only that
+# language's files are candidates for matching, packing priority and citations (PS-02 #05).
+LANGUAGE_EXTENSIONS: dict[str, tuple[str, ...]] = {
+    "cobol": (".cob", ".cbl", ".cpy"),
+    "fortran": (".f90", ".f95", ".f03", ".f", ".for"),
+    "java": (".java",),
+    "python": (".py",),
+    "c": (".c", ".h"),
+}
+_LANGUAGE_RE = re.compile(r"(?<![\w.+#-])(cobol|fortran|java|python|c)(?![\w+#])", re.IGNORECASE)
 
 # Progressive budgets: (max_nodes, snippet_nodes, snippet_lines, summary_chars, max_edges, impact_ids)
 _BUDGETS: tuple[tuple[int, int, int, int, int, int], ...] = (
@@ -127,25 +147,66 @@ def question_tokens(question: Optional[str]) -> list[str]:
     return seen
 
 
+def question_languages(question: Optional[str]) -> list[str]:
+    """Languages named in the question, in order of appearance ("the COBOL program" -> ["cobol"])."""
+    found: list[str] = []
+    for match in _LANGUAGE_RE.finditer(question or ""):
+        word = match.group(1).lower()
+        # A bare "C" only counts as a language next to a code word ("in C", "the C program").
+        if word == "c" and not re.search(
+            r"\b(in|the|a|my|this|written in|using)\s+c\b|\bc\s+(program|code|file|source|function|module)",
+            (question or "").lower(),
+        ):
+            continue
+        if word not in found:
+            found.append(word)
+    return found
+
+
+def language_scope(graph: CodeGraphResponse, question: Optional[str]) -> set[str]:
+    """Normalized file paths in the graph written in a language the question names.
+
+    Empty when no language is named or the graph has no file in that language, in which case
+    callers must not restrict anything (a missing language never hides the whole graph).
+    """
+    exts = tuple(ext for lang in question_languages(question) for ext in LANGUAGE_EXTENSIONS[lang])
+    if not exts:
+        return set()
+    return {
+        normalize_path(node.file_path)
+        for node in graph.nodes
+        if normalize_path(node.file_path).lower().endswith(exts)
+    }
+
+
 def match_question_nodes(
     graph: CodeGraphResponse, question: Optional[str], prefer_modules: bool = False
 ) -> list[GraphNode]:
-    """Nodes whose id/label/file name matches a meaningful token in the question."""
+    """Nodes whose id/label/file name matches a meaningful token in the question.
+
+    Ranking: real name hits first, then generic construct words ("program"), then kind.
+    If the question names a language present in the graph, only that language's files compete.
+    """
     tokens = question_tokens(question)
     if not tokens:
         return []
-    matches: list[tuple[int, int, int, GraphNode]] = []
+    scope = language_scope(graph, question)
+    languages = set(question_languages(question))
+    matches: list[tuple[int, int, int, int, GraphNode]] = []
     for order, node in enumerate(graph.nodes):
+        if scope and normalize_path(node.file_path) not in scope:
+            continue
         parts = _name_parts(node)
-        hits = sum(1 for token in tokens if token in parts)
-        if not hits:
+        strong = sum(1 for t in tokens if t in parts and t not in _CONSTRUCT_WORDS and t not in languages)
+        weak = sum(1 for t in tokens if t in parts and t in _CONSTRUCT_WORDS)
+        if not strong and not weak:
             continue
         kind_rank = _KIND_PRIORITY.get(node.kind, 9)
         if prefer_modules and node.kind == "module":
             kind_rank = -1
-        matches.append((-hits, kind_rank, order, node))
-    matches.sort(key=lambda item: item[:3])
-    return [m[3] for m in matches]
+        matches.append((-strong, -weak, kind_rank, order, node))
+    matches.sort(key=lambda item: item[:4])
+    return [m[4] for m in matches]
 
 
 def trace_peak_bytes(trace: Optional[ExecutionTraceResponse]) -> int:
@@ -175,6 +236,11 @@ def _prioritized_ids(
 
     add([selected_node_id])
     add(node.id for node in match_question_nodes(graph, question)[:6])
+    scope = language_scope(graph, question)
+    if scope:  # "the COBOL program": its module and definitions must survive packing
+        scoped = [n for n in graph.nodes if normalize_path(n.file_path) in scope]
+        scoped.sort(key=lambda n: (_KIND_PRIORITY.get(n.kind, 9), n.start_line))
+        add(n.id for n in scoped[:12])
     if selected_node_id and selected_node_id in graph.impact_map:
         entry = graph.impact_map[selected_node_id]
         add(entry.upstream)
