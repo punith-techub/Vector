@@ -59,7 +59,7 @@ describe('central workspace commands', () => {
     expect(run).toHaveBeenCalledExactlyOnceWith('stream')
   })
 
-  it('allows Python with Docker or unedited fallback, blocks edited Python without Docker, and blocks flush failures', async () => {
+  it('allows Python with verified Docker, blocks unedited and edited Python without Docker, and blocks flush failures', async () => {
     setup(binarySearch)
     const commands = createWorkspaceCommands(async () => { throw new Error('lost editor') })
     await expect(commands.run('stream')).rejects.toThrow('Editor changes')
@@ -71,8 +71,11 @@ describe('central workspace commands', () => {
 
     useWorkspaceStore.setState({
       health: { ...health, docker_available: false, sandbox_modes: ['local_isolated', 'c_vm'] },
-      edited: true,
+      edited: false,
     })
+    await expect(createWorkspaceCommands(() => {}).run('rest')).rejects.toThrow('verified Docker isolation')
+
+    useWorkspaceStore.setState({ edited: true })
     await expect(createWorkspaceCommands(() => {}).run('rest')).rejects.toThrow('guarantees Docker isolation')
   })
 

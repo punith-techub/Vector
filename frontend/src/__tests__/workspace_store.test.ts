@@ -177,16 +177,17 @@ describe('workspace revisions and execution lifecycle', () => {
     expect(execute).toHaveBeenCalledTimes(2)
   })
 
-  it('allows unedited Python presets without Docker, blocks edited Python without Docker, and enables edited execution with Docker', async () => {
+  it('blocks both unedited and edited Python without verified Docker, and enables Docker execution when verified', async () => {
     const ping = vi.mocked(api.ping).mockResolvedValueOnce({
-      ...health, docker_available: false, sandbox_modes: ['local_isolated', 'c_vm'],
+      ...health, docker_available: false, sandbox_startup_verified: false,
+      docker_reason: 'Docker CLI missing', sandbox_modes: ['local_isolated', 'c_vm'],
     })
     await load()
-    const execute = vi.spyOn(api, 'execute').mockResolvedValue({ ...trace, sandbox_mode: 'local_isolated' })
-    expect(runUnavailable(store())).toBeNull()
-    expect(buildExecutionRequest(store())?.mode).toBe('auto')
+    const execute = vi.spyOn(api, 'execute').mockResolvedValue(trace)
+    expect(runUnavailable(store())).toContain('verified Docker isolation')
+    expect(buildExecutionRequest(store())?.mode).toBe('docker')
     await store().run()
-    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).not.toHaveBeenCalled()
 
     // Edited Python is strictly blocked when Docker is unavailable.
     store().editFile('main.py', '# edited source')
@@ -194,18 +195,18 @@ describe('workspace revisions and execution lifecycle', () => {
     expect(runUnavailable(store())).toBe('Edited source requires a sandbox that guarantees Docker isolation.')
     await store().run('stream')
     await store().run()
-    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).not.toHaveBeenCalled()
     expect(store().running).toBe(false)
 
-    // Once Docker is available, edited Python runs explicitly in Docker mode.
+    // Once Docker is available, both unedited and edited Python run explicitly in Docker mode.
     ping.mockResolvedValue(health)
     await store().connect()
     expect(runUnavailable(store())).toBeNull()
     expect(buildExecutionRequest(store())?.mode).toBe('docker')
     execute.mockResolvedValueOnce(trace)
     await store().run()
-    expect(execute).toHaveBeenCalledTimes(2)
-    expect(execute.mock.calls[1]?.[0].mode).toBe('docker')
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute.mock.calls[0]?.[0].mode).toBe('docker')
   })
 
   it('flushes pending editor drafts and runs immediate analysis before executing', async () => {

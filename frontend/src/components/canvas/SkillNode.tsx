@@ -1,13 +1,13 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
-import { Box, Braces, Code2, Database, FileCode2, GitBranch, Layers3, Minus, Plus, Repeat2, TriangleAlert } from 'lucide-react'
+import { ArrowUpRight, Braces, Code2, Database, FileCode2, GitBranch, Layers3, Minus, Plus, Repeat2, TriangleAlert } from 'lucide-react'
 import { memo } from 'react'
 import type { GraphNode } from '../../api/contracts'
 import { selectActiveStep, selectPreviousExecutionNodeId, selectVisitedNode, useWorkspaceStore } from '../../store/useWorkspaceStore'
 import type { Direction } from './graphLayout'
 
 const icons = {
-  module: Box, class: Layers3, function: Braces, branch: GitBranch, loop: Repeat2,
-  call: Code2, statement: FileCode2, external: Database,
+  module: FileCode2, class: Layers3, function: Braces, branch: GitBranch, loop: Repeat2,
+  call: ArrowUpRight, statement: Code2, external: Database,
 }
 
 export type SkillFlowNode = Node<{
@@ -50,7 +50,7 @@ export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<S
       openSource(node.id)
     }}
       title={[node.label, node.file_path + ':' + node.start_line, node.summary].filter(Boolean).join('\n')}>
-      <span className="node-kind"><Icon size={13} aria-hidden="true" /> {node.kind}</span>
+      <span className="node-kind"><Icon size={15} aria-hidden="true" /> {node.kind}</span>
       <strong>{node.label}</strong>
       <span className="node-source"><span>{filename}</span> <span>{range}</span></span>
     </button>

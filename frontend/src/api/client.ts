@@ -128,7 +128,10 @@ function trace(value: unknown): value is ExecutionTraceResponse {
 function health(value: unknown): value is HealthResponse {
   return record(value) && (value.status === 'ok' || value.status === 'degraded') &&
     value.service === 'vector-backend' && id(value.version) && list(value.sandbox_modes, id) &&
-    bool(value.docker_available) && record(value.routes) && Object.values(value.routes).every(bool)
+    bool(value.docker_available) &&
+    (value.sandbox_startup_verified === undefined || bool(value.sandbox_startup_verified)) &&
+    optionalText(value.docker_reason) &&
+    record(value.routes) && Object.values(value.routes).every(bool)
 }
 
 function parse<T>(value: unknown, check: (data: unknown) => data is T, name: string): T {
