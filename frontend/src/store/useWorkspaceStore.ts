@@ -34,6 +34,7 @@ type State = {
   recentlyChangedNodeIds: Set<string>
   abstractionLevel: AbstractionLevel
   selectedNodeId: string | null
+  explodedNodeId: string | null
   impactFilter: Impact
   inputs: Inputs
   inputDraftPending: boolean
@@ -82,6 +83,8 @@ type Workspace = State & {
   setExpandedNodes: (ids: ReadonlySet<string>) => void
   setImpactFilter: (filter: Impact) => void
   reset: () => void
+  openExplodedView: (id: string) => void
+  closeExplodedView: () => void
 }
 
 const emptyExecution = {
@@ -94,7 +97,7 @@ const initialState = (): State => ({
   ...emptyExecution,
   connection: 'checking', health: null, presets: [], preset: null, files: [], originalFiles: [],
   activeFile: null, graph: null, graphInitialized: false, followExecution: false, playbackSpeed: 1,
-  expandedNodeIds: new Set(), recentlyChangedNodeIds: new Set(), abstractionLevel: 3, selectedNodeId: null, impactFilter: 'off',
+  expandedNodeIds: new Set(), recentlyChangedNodeIds: new Set(), abstractionLevel: 3, selectedNodeId: null, explodedNodeId: null, impactFilter: 'off',
   inputs: {}, inputDraftPending: false, workspaceRevision: 0, sourceRevision: 0, edited: false, traceStale: false,
   analyzing: false, analysisPending: false, running: false, playbackEpoch: 0, connectionError: null, analysisError: null,
 })
@@ -244,7 +247,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       ...emptyExecution, playbackEpoch: state.playbackEpoch + 1, preset, originalFiles, files: structuredClone(originalFiles),
       activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), inputDraftPending: false,
       graph: null, graphInitialized: false,
-      selectedNodeId: null, expandedNodeIds: new Set(), recentlyChangedNodeIds: new Set(), edited: false, traceStale: false,
+      selectedNodeId: null, explodedNodeId: null, expandedNodeIds: new Set(), recentlyChangedNodeIds: new Set(), edited: false, traceStale: false,
       analyzing: false, analysisPending: false, running: false, analysisError: null,
       workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1,
     })
@@ -344,7 +347,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
           files, entry_file: preset.entry_file, language: 'auto', abstraction_level: level,
         }, { signal: controller.signal })
         if (analysis !== controller) return
-        const { selectedNodeId, expandedNodeIds, graphInitialized, graph: previous } = get()
+        const { selectedNodeId, explodedNodeId, expandedNodeIds, graphInitialized, graph: previous } = get()
         const index = indexGraph(graph)
         const ids = index.nodes
         // Highlight only what a source edit changed, not what a level switch revealed.
@@ -362,6 +365,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
           graph, graphInitialized: graphInitialized || ids.size > 0, abstractionLevel: level, analyzing: false,
           recentlyChangedNodeIds: changed,
           selectedNodeId: selectedNodeId && ids.has(selectedNodeId) ? selectedNodeId : null,
+          explodedNodeId: explodedNodeId && ids.has(explodedNodeId) ? explodedNodeId : null,
           expandedNodeIds: ids.size <= AUTO_EXPAND_NODE_LIMIT ? new Set(index.children.keys()) :
             graphInitialized ? new Set([...expandedNodeIds].filter((id) => ids.has(id))) :
               new Set(ids.has(graph.root_node_id) ? [graph.root_node_id] : []),
@@ -540,6 +544,10 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
     },
     setExpandedNodes(ids) { set({ expandedNodeIds: new Set(ids) }) },
     setImpactFilter(impactFilter) { set({ impactFilter }) },
+    openExplodedView(id) {
+      if (get().graph?.nodes.some((node) => node.id === id)) set({ explodedNodeId: id })
+    },
+    closeExplodedView() { if (get().explodedNodeId !== null) set({ explodedNodeId: null }) },
     reset() {
       const state = get()
       connection?.abort()

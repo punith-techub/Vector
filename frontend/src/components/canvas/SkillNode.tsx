@@ -1,5 +1,5 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
-import { ArrowUpRight, Braces, Code2, Database, FileCode2, GitBranch, Layers3, Minus, Plus, Repeat2, TriangleAlert } from 'lucide-react'
+import { ArrowUpRight, Braces, Code2, Database, Expand, FileCode2, GitBranch, Layers3, Minus, Plus, Repeat2, TriangleAlert } from 'lucide-react'
 import { memo } from 'react'
 import type { GraphNode } from '../../api/contracts'
 import { selectActiveStep, selectPreviousExecutionNodeId, selectVisitedNode, useWorkspaceStore } from '../../store/useWorkspaceStore'
@@ -27,6 +27,7 @@ export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<S
   const expanded = useWorkspaceStore((state) => state.expandedNodeIds.has(node.id))
   const selectNode = useWorkspaceStore((state) => state.selectNode)
   const toggleNode = useWorkspaceStore((state) => state.toggleNode)
+  const openExplodedView = useWorkspaceStore((state) => state.openExplodedView)
   const visited = useWorkspaceStore((state) => selectVisitedNode(state, node.id))
   const previous = useWorkspaceStore((state) => selectPreviousExecutionNodeId(state) === node.id)
   const stepStatus = useWorkspaceStore((state) => {
@@ -42,7 +43,8 @@ export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<S
   const status = [stepStatus, trail, selected && 'Selected', data.impacted && 'Impacted', data.matched && 'Match'].filter(Boolean)
 
   return <div className={['skill-node', 'kind-' + node.kind, trail && 'visited-card',
-    previous && !data.active && 'previous-card', stepStatus === 'Exception' && 'exception-card'].filter(Boolean).join(' ')}>
+    previous && !data.active && 'previous-card', stepStatus === 'Exception' && 'exception-card'].filter(Boolean).join(' ')}
+    onDoubleClick={(event) => { event.stopPropagation(); openExplodedView(node.id) }}>
     <Handle type="target" position={direction === 'TB' ? Position.Top : Position.Left} />
     <button className="node-label nodrag" aria-pressed={selected} onClick={(event) => {
       event.stopPropagation()
@@ -54,6 +56,9 @@ export const SkillNode = memo(function SkillNode({ data, selected }: NodeProps<S
       <strong>{node.label}</strong>
       <span className="node-source"><span>{filename}</span> <span>{range}</span></span>
     </button>
+    <button type="button" className="node-explode icon-button nodrag nopan" aria-label={'Explode ' + node.label}
+      title="Exploded view: memory & data flow" onDoubleClick={(event) => event.stopPropagation()}
+      onClick={(event) => { event.stopPropagation(); openExplodedView(node.id) }}><Expand size={13} aria-hidden="true" /></button>
     {node.complexity > 1 && <span className="node-complexity" title="Cyclomatic complexity" aria-label={'Complexity ' + node.complexity}>C{node.complexity}</span>}
     {children > 0 && <button
       className="node-expand icon-button nodrag"

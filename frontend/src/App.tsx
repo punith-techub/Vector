@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, GitBranch,
   MessageSquare, PanelRight, Play, SquareTerminal,
@@ -21,6 +21,8 @@ import {
   clearAssistantConversation,
   flushMountedEditor,
 } from './components/teammatePanels'
+import { buildExplodedModel } from './components/explode/nodeMemoryModel'
+import { NodeExplodedView } from './components/explode/NodeExplodedView'
 
 const commands = createWorkspaceCommands(flushMountedEditor)
 const tabs = [
@@ -62,6 +64,26 @@ function HardwareSection({ onJumpToNode }: { onJumpToNode: (id: string) => void 
   const navigateToStep = useWorkspaceStore((state) => state.navigateToStep)
   return HardwarePanel ? <HardwarePanel trace={trace} steps={steps} currentStepIndex={currentStepIndex}
     onSelectStep={navigateToStep} onJumpToNode={onJumpToNode} /> : <UnavailablePanel title="Hardware" />
+}
+
+function ExplodedViewHost() {
+  const explodedNodeId = useWorkspaceStore((state) => state.explodedNodeId)
+  const graph = useWorkspaceStore((state) => state.graph)
+  const steps = useWorkspaceStore(selectSteps)
+  const currentStepIndex = useWorkspaceStore((state) => state.currentStepIndex)
+  const navigateToStep = useWorkspaceStore((state) => state.navigateToStep)
+  const closeExplodedView = useWorkspaceStore((state) => state.closeExplodedView)
+  // The C VM snapshots RAM after each line runs; the Python tracer snapshots it before.
+  const timing = useWorkspaceStore((state) => (state.trace?.sandbox_mode ?? (state.preset?.language === 'c' ? 'c_vm' : null)) === 'c_vm'
+    ? 'after' as const : 'before' as const)
+  const node = useMemo(() => explodedNodeId ? graph?.nodes.find((item) => item.id === explodedNodeId) ?? null : null,
+    [explodedNodeId, graph])
+  const model = useMemo(() => node ? buildExplodedModel(node, steps, timing) : null, [node, steps, timing])
+  if (!model) return null
+  return <PanelBoundary key={model.node.id} title="Exploded view">
+    <NodeExplodedView model={model} onClose={closeExplodedView}
+      onJumpToStep={(index) => navigateToStep(index)} activeStepIndex={steps.length ? currentStepIndex : null} />
+  </PanelBoundary>
 }
 
 export default function App() {
@@ -294,6 +316,7 @@ export default function App() {
             connection === 'checking' ? 'Checking API' : 'API disconnected'}</span>
         <small>Built by Team AURA</small>
       </footer>
+      <ExplodedViewHost />
     </div>
   )
 }

@@ -358,7 +358,7 @@ class PythonAdapter(BaseLanguageAdapter):
                                 parent_id=parent_id,
                                 complexity=1,
                                 summary=f"Call {call_name}",
-                                code_snippet=call_txt,
+                                code_snippet=(lines[c_s - 1].strip() if c_s - 1 < len(lines) else call_txt),
                             )
                         ):
                             if last_id:

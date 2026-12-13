@@ -437,3 +437,9 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   .changed-node .skill-node { animation: none; outline: 2px solid var(--accent); outline-offset: 2px; }
 }
+
+/* Exploded view trigger on each skill node */
+.node-explode { position: absolute; top: 6px; right: 6px; min-width: 24px; min-height: 24px; padding: 0 4px;
+  color: var(--muted); background: transparent; border-color: transparent; }
+.node-explode:hover, .node-explode:focus-visible { color: var(--accent); border-color: var(--line); background: var(--surface); }
+.skill-node { padding-inline-end: 32px; }
