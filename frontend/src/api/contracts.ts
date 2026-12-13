@@ -10,7 +10,7 @@ export const executionStatuses = ['ok', 'error', 'timeout'] as const
 export const sandboxModes = ['docker', 'local_isolated', 'c_vm'] as const
 export const executionModes = ['auto', 'docker', 'local'] as const
 export const inputWidgets = ['number_array', 'number_slider', 'stack_queue_ops', 'heap_ops', 'select', 'number', 'string', 'boolean', 'json'] as const
-export const presetKinds = ['array_search', 'stack_queue', 'heap_lab', 'sorting', 'order_app', 'analysis_only'] as const
+export const presetKinds = ['array_search', 'stack_queue', 'heap_lab', 'sorting', 'order_app', 'analysis_only', 'game'] as const
 
 export type * from '../../../contracts/types'
 export type { LanguageName as Language } from '../../../contracts/types'

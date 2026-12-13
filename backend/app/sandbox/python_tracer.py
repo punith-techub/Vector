@@ -416,6 +416,28 @@ HARNESS_SCRIPT = textwrap.dedent(
             peak_adjusted = [0]
             last_user_ns = [time.perf_counter_ns()]
             timed_out_reason = [None]
+            # Once max_steps are recorded, stop building steps and let the program finish
+            # under a cheap wall-clock watchdog (so it still prints its result).
+            trace_truncated = [False]
+            watchdog_counter = [0]
+            user_code_cache = {}
+            WATCHDOG_EVERY = 256
+
+            def _is_user_code(code):
+                hit = user_code_cache.get(code)
+                if hit is None:
+                    hit = os.path.realpath(code.co_filename) in abs_to_rel
+                    user_code_cache[code] = hit
+                return hit
+
+            def _watchdog(frame, event, arg):
+                if event == "call" and not _is_user_code(frame.f_code):
+                    return None
+                watchdog_counter[0] += 1
+                if watchdog_counter[0] % WATCHDOG_EVERY == 0 and (time.perf_counter() - t0) > max_wall_sec:
+                    timed_out_reason[0] = f"Execution stopped cleanly after exceeding {max_wall_sec}s limit"
+                    raise _StepLimitReached()
+                return _watchdog
 
             def _alloc_heap_block(obj, label, size_bytes, step_idx):
                 obj_id = id(obj)
@@ -444,6 +466,9 @@ HARNESS_SCRIPT = textwrap.dedent(
                 return addr
 
             def _tracer(frame, event, arg):
+                if trace_truncated[0]:
+                    # Frames that started before truncation still point at _tracer; go cheap.
+                    return _watchdog(frame, event, arg)
                 fname = os.path.realpath(frame.f_code.co_filename)
                 if fname not in abs_to_rel:
                     return None
@@ -464,8 +489,11 @@ HARNESS_SCRIPT = textwrap.dedent(
                         lineno = 1
 
                     if len(steps) >= max_steps:
-                        timed_out_reason[0] = f"Execution stopped cleanly after reaching max_steps={max_steps}"
-                        raise _StepLimitReached()
+                        trace_truncated[0] = True
+                        sys.settrace(_watchdog)
+                        if tracemalloc.is_tracing():
+                            tracemalloc.stop()  # memory tracing is the main overhead; no longer needed
+                        return _watchdog
                     if (time.perf_counter() - t0) > max_wall_sec:
                         timed_out_reason[0] = f"Execution stopped cleanly after exceeding {max_wall_sec}s limit"
                         raise _StepLimitReached()
@@ -694,6 +722,12 @@ HARNESS_SCRIPT = textwrap.dedent(
             except Exception as exc:
                 status = "error"
                 stderr_buf.write(f"{type(exc).__name__}: {exc}\n")
+            else:
+                if trace_truncated[0]:
+                    stderr_buf.write(
+                        f"[TRACE_TRUNCATED] Recorded the first {max_steps} steps; "
+                        "the program ran to completion without further tracing.\n"
+                    )
             finally:
                 sys.settrace(None)
                 if tracemalloc.is_tracing():

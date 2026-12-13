@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,7 @@ def test_presets_catalog_and_schemas() -> None:
     resp = client.get("/api/presets")
     assert resp.status_code == 200
     raw = resp.json()
-    assert len(raw) == 6
+    assert len(raw) == 7
     presets = [Preset.model_validate(item) for item in raw]
     ids = [p.id for p in presets]
     assert ids == [
@@ -71,6 +72,7 @@ def test_presets_catalog_and_schemas() -> None:
         "sorting-bottleneck",
         "order-transaction-app",
         "enterprise-multilang",
+        "chess-engine",
     ]
     order_preset = next(p for p in presets if p.id == "order-transaction-app")
     assert [f.path for f in order_preset.files] == ["api.py", "auth.py", "pricing.py", "db.py"]
@@ -262,16 +264,21 @@ def test_multifile_order_app_execution() -> None:
 
 
 def test_infinite_loop_safety_python_and_c() -> None:
-    # Untrusted custom infinite loop cannot execute in local mode via API; inner tracer & C VM enforce max_steps.
+    # Untrusted custom infinite loop cannot execute in local mode via API. Past max_steps the Python
+    # harness stops recording but its wall-clock watchdog still stops the loop; the C VM enforces max_steps.
+    t_start = time.perf_counter()
     py_trace = python_tracer.execute_python_isolated(
         files=[CodeFile(path="loop.py", content="while True:\n    pass\n")],
         entry_file="loop.py",
         inputs={},
         max_steps=30,
         node_spans=[],
+        timeout_sec=2.0,
     )
     assert py_trace.status == "timeout"
     assert len(py_trace.steps) == 30
+    assert "exceeding" in py_trace.stderr
+    assert time.perf_counter() - t_start < 4.0
 
     c_resp = client.post(
         "/api/execute",
@@ -1318,3 +1325,38 @@ def test_python_heap_blocks_do_not_reuse_addresses_of_collected_objects() -> Non
     for step in trace.steps:
         for blk in step.ram.heap_blocks:
             assert set(blk.model_dump()) == {"addr", "size_bytes", "label", "status", "alloc_step"}
+
+
+def test_python_trace_truncates_at_max_steps_but_program_runs_to_completion() -> None:
+    program = (
+        "total = 0\n"
+        "for i in range(20000):\n"
+        "    total += i\n"
+        "def finish(value):\n"
+        "    return value * 2\n"
+        "print('done', finish(total))\n"
+    )
+    trace = python_tracer.execute_python_isolated(
+        files=[CodeFile(path="long_run.py", content=program)],
+        entry_file="long_run.py",
+        inputs={},
+        max_steps=50,
+        node_spans=[],
+        timeout_sec=5.0,
+    )
+    assert trace.status == "ok"
+    assert "done " + str(sum(range(20000)) * 2) in trace.stdout
+    assert len(trace.steps) == 50
+    assert "[TRACE_TRUNCATED]" in trace.stderr
+
+
+def test_python_untruncated_run_has_no_truncation_notice() -> None:
+    trace = python_tracer.execute_python_isolated(
+        files=[CodeFile(path="short.py", content="x = 1\nprint(x + 1)\n")],
+        entry_file="short.py",
+        inputs={},
+        max_steps=400,
+        node_spans=[],
+    )
+    assert trace.status == "ok"
+    assert "[TRACE_TRUNCATED]" not in trace.stderr

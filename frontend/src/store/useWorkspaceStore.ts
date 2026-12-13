@@ -103,6 +103,8 @@ const initialState = (): State => ({
 })
 
 export const EDIT_ANALYSIS_DELAY_MS = 350
+/** Trace step budget used when a preset does not declare its own max_steps. */
+export const DEFAULT_MAX_STEPS = 400
 /** Graphs at or below this size open fully expanded so every statement is visible at once. */
 export const AUTO_EXPAND_NODE_LIMIT = 80
 /** How long nodes added or changed by an edit keep their highlight. */
@@ -161,7 +163,7 @@ export function buildExecutionRequest({
   if (!preset?.input_schema.executable || (preset.language !== 'python' && preset.language !== 'c')) return null
   const mode: ExecuteRequest['mode'] = preset.language === 'c' ? 'auto' : 'docker'
   return {
-    language: preset.language, files, entry_file: preset.entry_file, inputs, max_steps: 400, mode,
+    language: preset.language, files, entry_file: preset.entry_file, inputs, max_steps: preset.max_steps ?? DEFAULT_MAX_STEPS, mode,
     ...(graph ? { graph_nodes: graph.nodes } : {}),
   }
 }

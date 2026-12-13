@@ -67,6 +67,7 @@ PresetSchemaKind = Literal[
     "sorting",
     "order_app",
     "analysis_only",
+    "game",
 ]
 
 
@@ -327,6 +328,8 @@ class Preset(BaseModel):
     default_inputs: dict[str, Any] = Field(default_factory=dict)
     input_schema: PresetInputSchema
     description: str
+    # Trace step budget sent with each run of this preset (ExecuteRequest.max_steps caps at 5000).
+    max_steps: int = Field(default=400, ge=1, le=5000)
 
 
 class ExportRequest(BaseModel):
