@@ -1,7 +1,7 @@
 import { Component, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, GitBranch,
-  MessageSquare, PanelRight, Play, SquareTerminal,
+  Activity, ArrowLeft, Box, ChevronDown, CircleAlert, Code2, Cpu, GitBranch, Moon, Sun,
+  MessageSquare, Play, SquareTerminal,
 } from 'lucide-react'
 import { selectEditorStep, selectSteps, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
@@ -21,11 +21,29 @@ import {
   flushMountedEditor,
 } from './components/teammatePanels'
 
+import { LearningHome, lessonFor } from './components/learning/LearningHome'
+
+const tourSteps = [
+  ['Choose a Learning Lab', 'Pick a topic to open a working example.'],
+  ['Try your inputs', 'Change a value and apply your inputs.'],
+  ['Run Code', 'Run a supported example to record what the program does.'],
+  ['Watch execution', 'Use the timeline to inspect the recording one step at a time.'],
+  ['Explore the details', 'Open Code, Memory or Ask Vector to look closer.'],
+] as const
+
+function preference(key: string) {
+  try { return localStorage.getItem('vector-' + key) } catch { return null }
+}
+
+function remember(key: string, value: string) {
+  try { localStorage.setItem('vector-' + key, value) } catch { /* Storage may be unavailable. */ }
+}
+
 const commands = createWorkspaceCommands(flushMountedEditor)
 const tabs = [
-  { id: 'source', label: 'Source', icon: Code2 },
-  { id: 'assistant', label: 'Assistant', icon: MessageSquare },
-  { id: 'bottlenecks', label: 'Bottlenecks', icon: Activity },
+  { id: 'source', label: 'Code', icon: Code2 },
+  { id: 'assistant', label: 'Ask Vector', icon: MessageSquare },
+  { id: 'bottlenecks', label: 'Make It Faster', icon: Activity },
 ] as const
 type Tab = (typeof tabs)[number]['id']
 
@@ -62,7 +80,20 @@ export default function App() {
     cancelExecution, cancelAnalysis, analysisError, executionError, traceStale } = workspace
   const hardwareSteps = useWorkspaceStore(selectSteps)
   const [tab, setTab] = useState<Tab>('source')
-  const [inspectorOpen, setInspectorOpen] = useState(true)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [home, setHome] = useState(() => !useWorkspaceStore.getState().preset)
+  const [advanced, setAdvanced] = useState(() => preference('mode') === 'advanced')
+  const [theme, setTheme] = useState(() => preference('theme') === 'light' ? 'light' : 'dark')
+  const [tour, setTour] = useState(0)
+  const [tourDone, setTourDone] = useState(() => preference('tour') === 'done')
+  const tourDialog = useRef<HTMLDialogElement>(null)
+  const [graphTools, setGraphTools] = useState(false)
+  const [homeTarget, setHomeTarget] = useState<string | null>(null)
+  const [choosing, setChoosing] = useState(false)
+  const choiceLock = useRef(false)
+  const [choiceError, setChoiceError] = useState('')
+  const lesson = preset ? lessonFor(preset) : null
+  const [visitedTools, setVisitedTools] = useState<Set<Tab>>(() => new Set())
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   const exportLock = useRef(false)
@@ -76,11 +107,19 @@ export default function App() {
   const panelId = useId()
 
   useEffect(() => { void connect() }, [connect])
+  useEffect(() => { document.documentElement.dataset.theme = theme; remember('theme', theme) }, [theme])
+  useEffect(() => {
+    document.getElementById(home ? 'learning-home' : 'workspace')?.focus({ preventScroll: true })
+  }, [home])
   const retryCanvasConnection = useCallback(() => { void connect() }, [connect])
   const openSource = useCallback(() => {
     setInspectorOpen(true)
     setTab('source')
   }, [])
+
+  useEffect(() => {
+    if (inspectorOpen) setVisitedTools((visited) => visited.has(tab) ? visited : new Set([...visited, tab]))
+  }, [inspectorOpen, tab])
 
   const backendReady = connection === 'connected' || connection === 'degraded'
   const hasGraph = Boolean(graph?.nodes.length)
@@ -88,9 +127,9 @@ export default function App() {
   const canRun = backendReady && !runReason && !running && !analyzing
   const activeStep = selectEditorStep(workspace)
   const selectedNode = graph?.nodes.find((node) => node.id === selectedNodeId) ?? null
-  const connectionLabel = { checking: 'Connecting', connected: 'Backend connected',
-    degraded: 'Backend degraded', offline: 'Backend offline' }[connection]
-  const tabLabel = tabs.find((item) => item.id === tab)?.label ?? 'Inspector'
+  const connectionLabel = { checking: 'Connecting', connected: 'Connected',
+    degraded: 'Connected with limited features', offline: 'Connection unavailable' }[connection]
+
   const jumpToSource = useCallback((id: string) => {
     const state = useWorkspaceStore.getState()
     if (state.analysisPending || state.analyzing || !state.graph?.nodes.some((node) => node.id === id)) return
@@ -118,6 +157,37 @@ export default function App() {
   function switchPreset(id: string) {
     resetWorkspacePanels()
     return loadPreset(id)
+  }
+
+  async function chooseLab(id: string, confirmed = false) {
+    if (choiceLock.current) return
+    choiceLock.current = true
+    setChoosing(true)
+    setChoiceError('')
+    try {
+      await commands.flush()
+      const current = useWorkspaceStore.getState()
+      if (current.preset?.id !== id) {
+        if (!confirmed && (current.edited || current.inputDraftPending)) {
+          setHomeTarget(id)
+          return
+        }
+        await switchPreset(id)
+      }
+      setHomeTarget(null)
+      setHome(false)
+    } catch (error) {
+      setChoiceError(error instanceof Error ? error.message : 'This Learning Lab could not be opened.')
+    } finally {
+      choiceLock.current = false
+      setChoosing(false)
+    }
+  }
+
+  function finishTour() {
+    remember('tour', 'done')
+    setTourDone(true)
+    tourDialog.current?.close()
   }
 
   async function applySuggestion(path: string, content: string) {
@@ -148,7 +218,7 @@ export default function App() {
     onRunSandbox={runCurrent} /></> : <UnavailablePanel title="Source" />
   const assistantPanel = AssistantPanel ? <AssistantPanel graph={analyzing || analysisPending ? null : graph}
     trace={traceStale ? null : trace} selectedNodeId={selectedNode?.id ?? null} onJumpToNode={jumpToSource}
-    onApplySuggestedCode={(path, code) => void applySuggestion(path, code)} /> : <UnavailablePanel title="Assistant" />
+    suggestedQuestion={lesson?.question} onApplySuggestedCode={(path, code) => void applySuggestion(path, code)} /> : <UnavailablePanel title="Assistant" />
   const bottleneckPanel = BottlenecksPanel ? <BottlenecksPanel bottlenecks={trace?.bottlenecks ?? []}
     baselineTrace={baselineTrace} currentTrace={trace} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Bottlenecks" />
   const waitingForAssistant = <p className="editor-run-status" role="status">Waiting for the previous workspace’s assistant request to finish.</p>
@@ -160,6 +230,13 @@ export default function App() {
       ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key]
     if (next === undefined) return
     const target = tabs[next]
+    if (!advanced && target?.id === 'bottlenecks') {
+      const fallback = event.key === 'ArrowLeft' || event.key === 'End' ? 1 : 0
+      event.preventDefault()
+      setTab(tabs[fallback].id)
+      tabButtons.current[fallback]?.focus()
+      return
+    }
     if (!target) return
     event.preventDefault()
     setTab(target.id)
@@ -184,40 +261,86 @@ export default function App() {
     }
   }
 
+  const sourceImport = <SourceImport available={!!workspace.health?.routes.analyze} flush={commands.flush} load={async (file) => {
+    resetWorkspacePanels()
+    await loadSource(file)
+    setHome(false)
+  }} />
+
   return (
-    <div className="workbench">
-      <a href="#workspace" className="skip-link">Skip to workspace</a>
+    <div className={'workbench vector-learning ' + (advanced ? 'advanced-mode' : 'learn-mode')}>
+      <a href={home ? '#learning-home' : '#workspace'} className="skip-link">Skip to main content</a>
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M1 5h7l8 16L24 5h7L19 28h-6z M12 5h8l-4 8z" /></svg></span>
-          <span><strong>Vector</strong><small>Interactive Code Intelligence</small><small className="sr-only" aria-hidden="true">Built by Team AURA</small></span>
+          <span><strong>Vector</strong><small>by Team AURA</small></span>
         </div>
-        <PresetSelector flushEditor={commands.flush} onLoad={switchPreset} />
+        {!home && <button className="button back-to-labs" onClick={() => { setChoiceError(''); setHomeTarget(null); setHome(true) }}><ArrowLeft size={15} /> Learning Labs</button>}
         <div className="top-actions">
-          <span className={'connection ' + connection} role="status"><i />{connectionLabel}</span>
-          <SourceImport available={!!workspace.health?.routes.analyze} flush={commands.flush} load={(file) => {
-            resetWorkspacePanels()
-            return loadSource(file)
-          }} />
-          {backendReady && !runReason && <select className="speed" aria-label="Execution transport"
-            value={transport} disabled={running} onChange={(event) =>
-              setTransport(event.target.value === 'stream' ? 'stream' : 'rest')}>
-            <option value="rest">HTTP</option><option value="stream">WebSocket</option>
-          </select>}
-          {preset?.input_schema.executable === false ? <span className="lab-analysis-badge">Analysis only</span> :
-            <button className="button run-button" disabled={!canRun} title={runReason ??
-            (canRun ? 'Run the current workspace' : 'Wait for the current operation')}
-            onClick={() => void runCurrent()}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>}
-          {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
-          <ExportMenu hasGraph={hasGraph} canRequestHtml={!!(preset && workspace.health?.routes.export)}
-            busy={exporting} onExport={(format) => void download(format)} />
-          <button className="icon-button inspector-switch" aria-label="Toggle inspector" aria-expanded={inspectorOpen}
-            aria-controls={panelId} title={inspectorOpen ? 'Hide inspector' : 'Show inspector'}
-            onClick={() => setInspectorOpen(!inspectorOpen)}><PanelRight size={16} /></button>
+          <span className={'connection ' + connection} role="status" title={workspace.connectionError ?? connectionLabel}><i />{connectionLabel}</span>
+          {!home && <div className="learning-switch" role="group" aria-label="Playground mode">
+            {[false, true].map((value) => <button key={String(value)} className="button" aria-pressed={advanced === value}
+              onClick={() => { setAdvanced(value); remember('mode', value ? 'advanced' : 'learn'); if (!value && tab === 'bottlenecks') setTab('source') }}>
+              {value ? 'Advanced' : 'Learn'}
+            </button>)}
+          </div>}
+          <button className="icon-button" aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}</button>
+          <button className="button" onClick={() => { setTour(0); tourDialog.current?.showModal() }}>{tourDone ? 'Restart tour' : 'Help'}</button>
+          {!home && <details className="playground-more">
+            <summary className="button">More <ChevronDown size={14} /></summary>
+            <div className="playground-menu">
+              <ExportMenu hasGraph={hasGraph} canRequestHtml={!!(preset && workspace.health?.routes.export)}
+                busy={exporting} onExport={(format) => void download(format)} />
+              {advanced && <PresetSelector flushEditor={commands.flush} onLoad={switchPreset} />}
+              {advanced && backendReady && !runReason && <label>Connection method
+                <select className="speed" aria-label="Execution transport" value={transport} disabled={running}
+                  onChange={(event) => setTransport(event.target.value === 'stream' ? 'stream' : 'rest')}>
+                  <option value="rest">HTTP</option><option value="stream">WebSocket</option>
+                </select></label>}
+            </div>
+          </details>}
         </div>
       </header>
 
-      <main id="workspace" className="workspace" tabIndex={-1}>
+      <dialog className="learning-dialog" ref={tourDialog} aria-labelledby="tour-title">
+        <small>Learning tour · {tour + 1} of {tourSteps.length}</small>
+        <h2 id="tour-title">{(tourSteps[tour] ?? tourSteps[0])[0]}</h2><p>{(tourSteps[tour] ?? tourSteps[0])[1]}</p>
+        <div className="hero-actions">
+          <button className="button" onClick={finishTour}>Skip tour</button>
+          <button className="button run-button" onClick={() => tour + 1 === tourSteps.length ? finishTour() : setTour(tour + 1)}>
+            {tour + 1 === tourSteps.length ? 'Finish' : 'Next'}
+          </button>
+        </div>
+      </dialog>
+      {home && <>
+        <LearningHome presets={workspace.presets} loading={connection === 'checking'} error={workspace.connectionError}
+          retry={retryCanvasConnection} source={sourceImport} busy={choosing} open={(id) => void chooseLab(id)}
+          resume={preset ? () => setHome(false) : undefined} />
+        {choiceError && <p className="learning-message" role="alert">{choiceError}</p>}
+        {homeTarget && <div className="learning-message" role="alert">
+          <p>Opening another lab discards unapplied inputs and source edits.</p>
+          <button className="button" onClick={() => setHomeTarget(null)}>Keep my work</button>
+          <button className="button" disabled={choosing} onClick={() => void chooseLab(homeTarget, true)}>Discard and open lab</button>
+        </div>}
+      </>}
+
+      <main id="workspace" hidden={home} className="workspace" tabIndex={-1}>
+        <section className="lesson-overview">
+          <p className="learning-kicker">{lesson?.category ?? 'Playground'}</p>
+          <h1>{lesson?.title ?? 'Explore Your Code'}</h1>
+          <p>{lesson?.concept}</p>
+          {preset && <details className="learn-more"><summary>Learn more</summary><p>{preset.description}</p></details>}
+          <InputTweakerPanel transport={transport} learning={!advanced} />
+          <div className="lesson-run">
+            {preset?.input_schema.executable !== false &&
+              <button className="button run-button" disabled={!canRun} onClick={() => void runCurrent()}>
+                <Play size={15} aria-hidden="true" />{running ? 'Running…' : 'Run Code'}
+              </button>}
+            {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
+            {!canRun && !running && <span role="status">{preset?.input_schema.executable === false ? 'Explore the source and graph in this lab.' : editorRunDisabledReason}</span>}
+          </div>
+        </section>
         <section className="explorer" aria-label="Graph workspace">
           {analysisError && <div className="notice" role="alert">
             <CircleAlert size={16} aria-hidden="true" />{analysisError}
@@ -230,42 +353,49 @@ export default function App() {
             {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
             <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
           </div>}
-          <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} onOpenSource={jumpToSource} />
-          <InputTweakerPanel transport={transport} />
-          <PlaybackBar openSource={openSource} />
-          <details className="hardware" onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>
-            <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>Tracked RAM &amp; simulated CPU</small><ChevronDown size={16} /></summary>
+          {!advanced && <button className="button graph-tools-toggle" aria-expanded={graphTools} onClick={() => setGraphTools(!graphTools)}>Graph options</button>}
+          <div className={'lesson-map ' + (!advanced && !graphTools ? 'graph-simple' : '')}>
+            <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} onOpenSource={jumpToSource} />
+
+          </div>
+          <PlaybackBar openSource={openSource} learning={!advanced} />
+          <details className="hardware" open={hardwareOpen} onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>
+            <summary><Cpu size={16} aria-hidden="true" /> <span>Inside the Computer</span><small>Memory &amp; simulated CPU</small><ChevronDown size={16} /></summary>
             {hardwareOpen && <div className="hardware-body">
               <PanelBoundary title="Hardware">
                 {HardwarePanel ? <HardwarePanel trace={trace} steps={hardwareSteps} currentStepIndex={currentStepIndex}
-                  onSelectStep={navigateToStep} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Hardware" />}
+                  onSelectStep={navigateToStep} onJumpToNode={jumpToSource} showCpu={advanced} /> : <UnavailablePanel title="Hardware" />}
               </PanelBoundary>
             </div>}
           </details>
         </section>
-
-        <aside id={panelId} hidden={!inspectorOpen} className="inspector" aria-label="Inspector">
-          <div className="inspector-title"><SquareTerminal size={15} aria-hidden="true" /> Inspector</div>
-          <div role="tablist" aria-label="Inspector tabs" className="inspector-tabs">
+        <div className="learning-tools" aria-label="Learning tools">
+          <button className="button" aria-expanded={inspectorOpen && tab === 'source'} aria-controls={panelId} onClick={openSource}><Code2 size={16} /> Code</button>
+          <button className="button" aria-expanded={inspectorOpen && tab === 'assistant'} onClick={() => { setInspectorOpen(true); setTab('assistant') }}><MessageSquare size={16} /> Ask Vector</button>
+          {advanced && <button className="button" aria-expanded={inspectorOpen && tab === 'bottlenecks'} onClick={() => { setInspectorOpen(true); setTab('bottlenecks') }}><Activity size={16} /> Make It Faster</button>}
+          {inspectorOpen && <button className="button" aria-controls={panelId} onClick={() => setInspectorOpen(false)}>Close details</button>}
+        </div>
+        <aside id={panelId} hidden={!inspectorOpen} className="inspector" aria-label="Details">
+          <div className="inspector-title"><SquareTerminal size={15} aria-hidden="true" /> Details</div>
+          <div role="tablist" aria-label="Details tabs" className="inspector-tabs">
             {tabs.map(({ id, label, icon: Icon }, index) => (
-              <button key={id} id={panelId + '-' + id} type="button" role="tab" aria-selected={tab === id}
-                aria-controls={panelId + '-panel'} tabIndex={tab === id ? 0 : -1}
+              <button hidden={!advanced && id === 'bottlenecks'} key={id} id={panelId + '-' + id} type="button" role="tab" aria-selected={tab === id}
+                aria-controls={panelId + '-panel-' + id} tabIndex={tab === id ? 0 : -1}
                 ref={(button) => { tabButtons.current[index] = button }}
                 onClick={() => setTab(id)} onKeyDown={(event) => navigateTabs(event, index)}>
                 <Icon size={15} aria-hidden="true" />{label}
               </button>
             ))}
           </div>
-          <section className="inspector-content" role="tabpanel" id={panelId + '-panel'}
-            aria-labelledby={panelId + '-' + tab} tabIndex={0}>
-            <PanelBoundary key={tab + ':' + (preset?.id ?? '')} title={tabLabel}>
-              {inspector[tab]}
-            </PanelBoundary>
-          </section>
+          {tabs.map(({ id, label }) => <section key={id} hidden={id !== tab || !inspectorOpen || home}
+            className="inspector-content" role="tabpanel" id={panelId + '-panel-' + id}
+            aria-labelledby={panelId + '-' + id} tabIndex={0}>
+            <PanelBoundary key={preset?.id ?? ''} title={label}>{visitedTools.has(id) || (inspectorOpen && id === tab) ? inspector[id] : null}</PanelBoundary>
+          </section>)}
         </aside>
       </main>
 
-      <footer className="statusbar">
+      <footer className="statusbar" hidden={home || !advanced}>
         <span><GitBranch size={13} aria-hidden="true" /> {preset?.language.toUpperCase() ?? 'No preset selected'}</span>
         {graph && <span>{['Architecture', 'Functions', 'Statements'][workspace.abstractionLevel - 1]} · {graph.nodes.length} nodes in analysis</span>}
         <span className="status-file">{activeFile}</span>

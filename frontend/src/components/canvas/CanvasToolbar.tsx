@@ -54,7 +54,7 @@ export function CanvasToolbar(props: Props) {
 
   return <div className="canvas-tools">
     <div className="canvas-heading">
-      <div className="canvas-title"><GitBranch size={17} aria-hidden="true" /><h1>Skill Tree</h1></div>
+      <div className="canvas-title"><GitBranch size={17} aria-hidden="true" /><h2>Program map</h2></div>
       <div className="canvas-actions">
         <form role="search" className="graph-find" onSubmit={(event) => event.preventDefault()}>
           <label className="canvas-search">
@@ -86,7 +86,7 @@ export function CanvasToolbar(props: Props) {
               const level = Number(event.target.value)
               if (level === 1 || level === 2 || level === 3) void setLevel(level)
             }}>
-            <option value={1}>Architecture</option><option value={2}>Functions</option><option value={3}>Statements</option>
+            <option value={1}>Overview</option><option value={2}>Functions</option><option value={3}>Step by Step</option>
           </select>
         </label>
         {hasGraph && <select className="impact" aria-label="Dependency impact" disabled={!selectedNode}
@@ -102,7 +102,7 @@ export function CanvasToolbar(props: Props) {
         <div className="viewport-actions">
           <button className="icon-button" title="Zoom out" aria-label="Zoom out" onClick={() => props.zoom(-1)}><Minus size={15} /></button>
           <button className="icon-button" title="Zoom in" aria-label="Zoom in" onClick={() => props.zoom(1)}><Plus size={15} /></button>
-          <button className="icon-button" title="Fit visible graph" aria-label="Fit visible graph" onClick={props.fit}><Maximize size={14} /></button>
+          <button className="icon-button" title="Fit Graph" aria-label="Fit visible graph" onClick={props.fit}><Maximize size={14} /></button>
           <button className="icon-button" title="Reset viewport" aria-label="Reset viewport" onClick={props.resetViewport}><RotateCcw size={14} /></button>
           <button className="icon-button" title="Toggle minimap" aria-label="Minimap" aria-pressed={props.showMinimap}
             onClick={props.toggleMinimap}><Map size={14} /></button>

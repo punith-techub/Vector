@@ -5,6 +5,7 @@ import { RamVisualizer } from './RamVisualizer'
 
 export interface HardwareVizPanelProps {
   trace: ExecutionTraceResponse | null
+  showCpu?: boolean
   steps?: TraceStep[]
   currentStepIndex: number
   onSelectStep: (stepIndex: number) => void
@@ -17,6 +18,7 @@ export function HardwareVizPanel({
   currentStepIndex,
   onSelectStep,
   onJumpToNode,
+  showCpu = true,
 }: HardwareVizPanelProps) {
   const resolvedSteps = steps ?? trace?.steps ?? []
   if (resolvedSteps.length === 0) {
@@ -56,11 +58,11 @@ export function HardwareVizPanel({
       </div>
 
       <RamVisualizer ram={step.ram} />
-      <CpuPipelineVisualizer
+      {showCpu && <CpuPipelineVisualizer
         cpu={step.cpu}
         steps={resolvedSteps}
         currentStepIndex={safeIdx}
-      />
+      />}
       <MemoryTimelineChart
         steps={resolvedSteps}
         currentStepIndex={safeIdx}

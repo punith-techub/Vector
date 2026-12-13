@@ -15,6 +15,7 @@ export interface EditorProps {
   graph: Graph
   trace: Trace
   baselineTrace: Trace
+  theme?: 'vs' | 'vs-dark'
   editDebounceMs: number
   onChangeFile: (path: string) => void
   onEditCode: Edit
@@ -29,6 +30,7 @@ export interface AssistantProps {
   selectedNodeId: string | null
   onJumpToNode: Jump
   onApplySuggestedCode: Edit
+  suggestedQuestion?: string
   workspaceRevision?: number
 }
 export interface BottleneckProps {
@@ -39,6 +41,7 @@ export interface BottleneckProps {
 }
 export interface HardwareProps {
   trace: Trace
+  showCpu?: boolean
   steps?: TraceStep[]
   currentStepIndex: number
   onSelectStep: (index: number) => void

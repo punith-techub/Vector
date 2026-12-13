@@ -37,7 +37,7 @@ function NumberArray({ value, onChange, field }: Props) {
   </>
 }
 
-function OperationList({ field, value, onChange }: Props) {
+function OperationList({ field, value, onChange, optionLabels }: Props) {
   const list = items(value)
   const options = field.allowed_ops ?? []
   const heap = field.widget === 'heap_ops'
@@ -69,7 +69,7 @@ function OperationList({ field, value, onChange }: Props) {
           <label>Action<select aria-label={prefix + ' action'} value={op}
             onChange={(event) => change(makeOperation(event.target.value, text(data.id)))}>
             {!options.includes(op) && <option value={op}>Choose action</option>}
-            {options.map((option) => <option key={option}>{option}</option>)}
+            {options.map((option) => <option key={option} value={option}>{optionLabels?.[option] ?? option}</option>)}
           </select></label>
           {heap ? <>
             <label>Allocation ID<input aria-label={prefix + ' allocation ID'} value={text(data.id)}
@@ -95,7 +95,7 @@ function OperationList({ field, value, onChange }: Props) {
     </ol>
     <div className="lab-inline">
       <label>New {label}<select aria-label={'New ' + label} value={newOp} onChange={(event) => setNewOp(event.target.value)}>
-        {options.map((option) => <option key={option}>{option}</option>)}
+        {options.map((option) => <option key={option} value={option}>{optionLabels?.[option] ?? option}</option>)}
       </select></label>
       <button type="button" className="button" disabled={!options.includes(newOp)}
         onClick={() => onChange([...list, makeOperation(newOp)])}>Add operation</button>

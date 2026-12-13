@@ -8,16 +8,22 @@ import { SchemaField } from './inputs/SchemaField'
 
 type Transport = 'rest' | 'stream'
 type Draft = { mode: 'interactive'; values: Record<string, unknown> } | { mode: 'json'; text: string }
+const operationLabels: Record<string, string> = {
+  push: 'Add to stack (push)', pop: 'Remove from stack (pop)',
+  enqueue: 'Add to queue (enqueue)', dequeue: 'Remove from queue (dequeue)',
+  malloc: 'Allocate memory (malloc)', calloc: 'Allocate and initialize (calloc)',
+  realloc: 'Resize memory (realloc)', free: 'Release memory (free)',
+}
 const orderLabels: Record<string, string> = {
   tok_alice_pro: 'Alice · Pro (demo)', tok_bob_std: 'Bob · Standard (demo)',
   'SKU-402': 'Product 402 (SKU-402)', 'SKU-101': 'Product 101 (SKU-101)', 'SKU-999': 'Product 999 (SKU-999)',
 }
 
-export function InputTweakerPanel({ transport = 'rest' }: { transport?: Transport }) {
+export function InputTweakerPanel({ transport = 'rest', learning = false }: { transport?: Transport; learning?: boolean }) {
   const preset = useWorkspaceStore((state) => state.preset)
   const pending = useWorkspaceStore((state) => state.inputDraftPending)
   return <details className="input-lab">
-    <summary><SlidersHorizontal size={15} aria-hidden="true" /> <span>Input Lab</span>
+    <summary><SlidersHorizontal size={15} aria-hidden="true" /> <span>{learning ? 'Try Your Inputs' : 'Input Lab'}</span>
       <small>{pending ? 'Unapplied inputs' : preset?.input_schema.executable === false ? 'Analysis only' : preset?.title ?? 'Awaiting preset'}</small>
     </summary>
     {preset ? preset.input_schema.executable === false
@@ -27,7 +33,7 @@ export function InputTweakerPanel({ transport = 'rest' }: { transport?: Transpor
         <ul>{preset.files.map((file) => <li key={file.path}><code>{file.path}</code></li>)}</ul>
         <p>Use the graph and source inspector to explore dependencies and the impact of a change.</p>
       </div>
-      : <PresetInputs key={preset.id} preset={preset} transport={transport} />
+      : <PresetInputs key={preset.id} preset={preset} transport={transport} learning={learning} />
       : <p>Load a preset to view and edit its inputs.</p>}
   </details>
 }
@@ -60,7 +66,7 @@ function StackSnapshot() {
 // The published health schema does not attest to fail-closed execution or cancellation.
 function autoRunVerified(): boolean { return false }
 
-function PresetInputs({ preset, transport }: { preset: Preset; transport: Transport }) {
+function PresetInputs({ preset, transport, learning }: { preset: Preset; transport: Transport; learning: boolean }) {
   const inputs = useWorkspaceStore((state) => state.inputs)
   const setPending = useWorkspaceStore((state) => state.setInputDraftPending)
   const applyInputDraft = useWorkspaceStore((state) => state.applyInputDraft)
@@ -126,19 +132,19 @@ function PresetInputs({ preset, transport }: { preset: Preset; transport: Transp
     if (before !== after) scheduler.schedule(after)
   }}>
     <div className="lab-scroll" tabIndex={0} role="region" aria-label="Input controls">
-      <div className="lab-intro">
+      <div className="lab-intro" hidden={learning}>
         <p><strong>{preset.category}</strong> · {preset.language.toUpperCase()} · Executable preset</p>
         <p>{preset.description}</p>
         <Lesson preset={preset} />
       </div>
-      <div className="lab-mode" role="group" aria-label="Input editing mode">
+      <div className="lab-mode" hidden={learning && mode === 'interactive'} role="group" aria-label="Input editing mode">
         <button type="button" className="button" aria-pressed={mode === 'interactive'} onClick={() => changeMode('interactive')}>Interactive controls</button>
         <button type="button" className="button" aria-pressed={mode === 'json'} onClick={() => changeMode('json')}>Advanced JSON</button>
       </div>
       {mode === 'interactive' ? <div className="lab-fields">
         {preset.input_schema.fields.map((field) => <SchemaField key={field.name} field={field}
           value={structured[field.name]} error={validation.errors[field.name]}
-          optionLabels={preset.id === 'order-transaction-app' ? orderLabels : undefined}
+          optionLabels={preset.id === 'order-transaction-app' ? orderLabels : learning ? operationLabels : undefined}
           onChange={(value) => update({ mode: 'interactive', values: { ...structured, [field.name]: value } })} />)}
       </div> : <>
         <label>Preset inputs (JSON)
@@ -173,7 +179,7 @@ function PresetInputs({ preset, transport }: { preset: Preset; transport: Transp
           setFeedback('Preset defaults restored.')
         }}>Reset defaults</button>
       </div>
-      <div className="lab-mode-execution">
+      <div className="lab-mode-execution" hidden={learning}>
         <label className="lab-check"><input type="checkbox" aria-label="Auto-run" checked={enabledAuto} disabled={!safeAuto}
           onChange={(event) => setAuto(event.target.checked)} /> Auto-run</label>
         <span>{safeAuto ? 'Runs after valid inputs are applied.' : autoRunUnavailable}</span>

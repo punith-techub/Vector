@@ -25,6 +25,7 @@ function button(label: string) {
 
 beforeEach(() => {
   Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+  localStorage.clear()
   useWorkspaceStore.getState().reset()
   container = document.createElement('div')
   document.body.append(container)
@@ -38,18 +39,24 @@ afterEach(async () => {
   Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
 })
 
+async function seedOfflineLab() {
+  useWorkspaceStore.setState({ preset: binarySearch })
+  vi.spyOn(api, 'ping').mockRejectedValue(new Error('offline'))
+}
+
 describe('Vector workbench layout', () => {
   it('keeps playback and Run safety available when the inspector is collapsed', async () => {
-    vi.spyOn(api, 'ping').mockRejectedValue(new Error('offline'))
+    await seedOfflineLab()
     await render()
-    const toggle = button('Toggle inspector')
+    const toggle = button('Code')
+    await act(async () => toggle.click())
     const inspector = container.querySelector('aside')
     expect(toggle.getAttribute('aria-controls')).toBe(inspector?.id)
-    await act(async () => toggle.click())
+    await act(async () => button('Close details').click())
     expect(inspector?.hidden).toBe(true)
     expect(container.querySelector('.playback')?.closest('[hidden]')).toBeNull()
     expect(button('Play').disabled).toBe(true)
-    expect(button('Run Sandbox').disabled).toBe(true)
+    expect(button('Run Code').disabled).toBe(true)
     await act(async () => toggle.click())
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect(container.querySelector('aside')).toBe(inspector)
@@ -79,9 +86,10 @@ describe('Vector workbench layout', () => {
       .mockResolvedValueOnce(Response.json({ ...health, docker_available: false, sandbox_modes: ['local_isolated', 'c_vm'] }))
       .mockResolvedValueOnce(Response.json([binarySearch])).mockResolvedValueOnce(Response.json(graph)))
     await render()
-    await act(async () => useWorkspaceStore.getState().loadPreset(binarySearch.id))
-    expect(button('Run Sandbox').disabled).toBe(true)
-    await act(async () => button('Toggle inspector').click())
+    await act(async () => button('Start learning Binary Search').click())
+    expect(button('Run Code').disabled).toBe(true)
+    await act(async () => button('Advanced').click())
+    expect(container.querySelector('aside')?.hidden).toBe(true)
     const menu = container.querySelector<HTMLDetailsElement>('.symbols')!
     const show = () => act(async () => {
       menu.open = true
@@ -108,35 +116,38 @@ describe('Vector foundation', () => {
     await render()
 
     expect(container.querySelector('.brand strong')?.textContent).toBe('Vector')
-    expect(container.querySelector('.brand')?.textContent).toContain('Interactive Code Intelligence')
-    expect(container.querySelector('.brand')?.textContent).toContain('Built by Team AURA')
-    expect(container.querySelector('h1')?.textContent).toBe('Skill Tree')
-    expect(container.querySelector('[role="status"]')?.textContent).toContain('Backend offline')
+    expect(container.querySelector('.brand')?.textContent).toContain('by Team AURA')
+    expect(container.querySelector('h1')?.textContent).toContain('Understand code,')
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Connection unavailable')
     expect(container.querySelector('[aria-label="Skill tree canvas"]')?.textContent).toContain('No graph loaded')
-    expect(container.querySelector('[aria-label="Preset"]')).toHaveProperty('disabled', true)
+    expect(container.querySelector('.lesson-card')).toBeNull()
+    expect(container.querySelector('main.workspace')).toHaveProperty('hidden', true)
     expect(container.querySelector('[aria-label="Search graph"]')).toHaveProperty('disabled', true)
-    expect(button('Run Sandbox').disabled).toBe(true)
-    expect(button('Export').disabled).toBe(true)
+    expect(button('Run Code').disabled).toBe(true)
+    expect(container.querySelector('.playground-more')).toBeNull()
     expect(button('Play').disabled).toBe(true)
     expect(fetch).toHaveBeenCalledWith('/api/health', expect.any(Object))
   })
 
   it('switches inspector panels with the keyboard and mouse', async () => {
-    vi.spyOn(api, 'ping').mockRejectedValue(new Error('offline'))
+    await seedOfflineLab()
     await render()
-
-    const content = container.querySelector('[role="tabpanel"]')
-    expect(content?.textContent).toContain(SourcePanel ? 'No source loaded' : 'Source unavailable')
+    await act(async () => button('Code').click())
+    const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    const activePanel = () => container.querySelector('[role="tabpanel"]:not([hidden])')
+    expect(activePanel()?.textContent).toContain(SourcePanel ? 'No source loaded' : 'Source unavailable')
     await act(async () => {
-      button('Source').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      tabs()[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     })
-    expect(content?.textContent).toContain(AssistantPanel ? 'Assistant ready' : 'Assistant unavailable')
-    expect(button('Assistant').getAttribute('aria-selected')).toBe('true')
-    expect(document.activeElement).toBe(button('Assistant'))
+    expect(activePanel()?.textContent).toContain(AssistantPanel ? 'Assistant ready' : 'Assistant unavailable')
+    expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(tabs()[1])
+    expect(tabs()[2]?.hidden).toBe(true)
 
-    await act(async () => button('Bottlenecks').click())
-    expect(content?.textContent).toContain(BottlenecksPanel ? 'No profile yet' : 'Bottlenecks unavailable')
-    expect(button('Source').tabIndex).toBe(-1)
+    await act(async () => button('Advanced').click())
+    await act(async () => tabs()[2]?.click())
+    expect(activePanel()?.textContent).toContain(BottlenecksPanel ? 'No profile yet' : 'Bottlenecks unavailable')
+    expect(tabs()[0]?.tabIndex).toBe(-1)
   })
 
   it('renders the hardware integration state when its drawer opens', async () => {
@@ -156,12 +167,12 @@ describe('Vector foundation', () => {
   it('recovers from an offline startup after Retry connection', async () => {
     const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(Response.json(health))
-      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json([binarySearch]))
     vi.stubGlobal('fetch', fetch)
     await render()
     await act(async () => button('Retry connection').click())
 
-    expect(container.querySelector('[role="status"]')?.textContent).toContain('Backend connected')
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Connected')
     expect(container.textContent).not.toContain('Retry connection')
     expect(fetch.mock.calls.map((call) => call[0])).toEqual(['/api/health', '/api/health', '/api/presets'])
   })
@@ -173,9 +184,9 @@ describe('Vector foundation', () => {
     await render()
 
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('presets could not be loaded')
-    expect(container.querySelector('[role="status"]')?.textContent).toContain('Backend connected')
-    await act(async () => button('Assistant').click())
-    expect(container.querySelector('[role="tabpanel"]')?.textContent).toContain(AssistantPanel ? 'Assistant ready' : 'Assistant unavailable')
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Connected')
+    expect(container.querySelector('.source-import button[type=submit]')).toHaveProperty('disabled', false)
+    expect(button('Retry connection').disabled).toBe(false)
   })
 
   it('uses real API requests for analysis and blocks edited Python without Docker while enabling Docker execution', async () => {
@@ -231,9 +242,56 @@ describe('Vector foundation', () => {
       root.render(<App />)
       await Promise.resolve()
     })
-    expect(button('Run Sandbox').disabled).toBe(true)
+    expect(button('Run Code').disabled).toBe(true)
+    await act(async () => button('Code').click())
     const editorRun = button('Test Edit in Sandbox')
     expect(editorRun.disabled).toBe(true)
     expect(editorRun.title).toContain('Docker isolation')
+  })
+})
+
+describe('Student-first preferences', () => {
+  it('opens the real catalog and persists the selected theme and playground mode', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    vi.spyOn(api, 'ping').mockResolvedValue(health)
+    vi.spyOn(api, 'presets').mockResolvedValue([binarySearch])
+    vi.spyOn(api, 'analyze').mockResolvedValue(graph)
+    await render()
+    expect(container.querySelectorAll('.lesson-card')).toHaveLength(1)
+    await act(async () => button('Switch to light theme').click())
+    expect(document.documentElement.dataset.theme).toBe('light')
+    await act(async () => button('Start learning Binary Search').click())
+    expect(button('Learn').getAttribute('aria-pressed')).toBe('true')
+    const loaded = useWorkspaceStore.getState()
+    await act(async () => button('Advanced').click())
+    expect(useWorkspaceStore.getState().graph).toBe(loaded.graph)
+    expect(useWorkspaceStore.getState().inputs).toBe(loaded.inputs)
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await render()
+    expect(button('Advanced').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Switch to dark theme')).toBeTruthy()
+  })
+
+  it('opens an optional tour and remembers when the student skips it', async () => {
+    vi.spyOn(api, 'ping').mockRejectedValue(new Error('offline'))
+    const show = vi.fn()
+    const close = vi.fn()
+    await render()
+    const dialog = container.querySelector('dialog')!
+    dialog.showModal = show
+    dialog.close = close
+    await act(async () => button('Help').click())
+    expect(show).toHaveBeenCalledOnce()
+    await act(async () => button('Next').click())
+    expect(dialog.textContent).toContain('Try your inputs')
+    await act(async () => button('Skip tour').click())
+    expect(close).toHaveBeenCalledOnce()
+    expect(localStorage.getItem('vector-tour')).toBe('done')
+    expect(button('Restart tour')).toBeTruthy()
   })
 })

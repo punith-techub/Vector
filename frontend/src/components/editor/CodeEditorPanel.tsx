@@ -46,6 +46,7 @@ export interface CodeEditorPanelProps {
    * workspace debounces analysis itself; drafts are also flushed on blur, unmount, Diff, Test
    * Edit in Sandbox and flushPendingEdits(), so no action ever sees stale source.
    */
+  theme?: 'vs' | 'vs-dark'
   editDebounceMs?: number
 }
 
@@ -63,6 +64,7 @@ export function CodeEditorPanel({
   files, activeFile, onChangeFile, onEditCode, selectedNode, activeStep, onCursorSelectNode, onRunSandbox,
   canRunSandbox = true, runDisabledReason,
   graph: graphProp, trace: traceProp, baselineTrace: baselineProp, originalFiles: originalFilesProp,
+  theme = 'vs-dark',
   editDebounceMs = 150,
 }: CodeEditorPanelProps) {
   const storeGraph = useWorkspaceGraph()
@@ -364,7 +366,7 @@ export function CodeEditorPanel({
       <div className="min-h-0 flex-1">
         <Editor
           height="100%"
-          theme="vs-dark"
+          theme={theme}
           path={'vector://' + (activePath ?? 'untitled')}
           language={monacoLanguage(active)}
           value={value}

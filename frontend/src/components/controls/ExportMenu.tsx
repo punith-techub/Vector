@@ -12,7 +12,7 @@ export function ExportMenu({ hasGraph, canRequestHtml, busy, onExport }: {
   const menuRef = useRef<HTMLDetailsElement>(null)
 
   if (!hasGraph && !canRequestHtml) {
-    return <button className="button" title="Load a graph to export" disabled><Download size={15} /> Export</button>
+    return <button className="button" title="Load a graph to export" disabled><Download size={15} /> Save &amp; Share</button>
   }
 
   function trigger(format: ExportFormat) {
@@ -21,18 +21,18 @@ export function ExportMenu({ hasGraph, canRequestHtml, busy, onExport }: {
   }
 
   return <details className="export-menu" ref={menuRef}>
-    <summary className="button"><Download size={15} /> {busy ? 'Exporting…' : 'Export'} <ChevronDown size={13} /></summary>
+    <summary className="button"><Download size={15} /> {busy ? 'Exporting…' : 'Save & Share'} <ChevronDown size={13} /></summary>
     <div className="export-options">
       <p>Current graph viewport</p>
-      <button type="button" disabled={busy || !hasGraph} onClick={() => trigger('svg')}>Download SVG</button>
+      <button type="button" disabled={busy || !hasGraph} onClick={() => trigger('svg')}>SVG · Scalable diagram</button>
       <button type="button" disabled={busy || !hasGraph} onClick={() => trigger('png')}>Download PNG</button>
       <p>Analyzed graph and source</p>
       <button type="button" disabled={busy || !canRequestHtml}
         title={canRequestHtml ? 'Include the current workspace source and any completed trace' : 'Backend export is unavailable'}
-        onClick={() => trigger('html')}>Interactive HTML</button>
+        onClick={() => trigger('html')}>Interactive HTML · Share in a browser</button>
       <button type="button" disabled={busy || !canRequestHtml}
         title={canRequestHtml ? 'Download full JSON bundle for graph, trace, and source' : 'Backend export is unavailable'}
-        onClick={() => trigger('json')}>Download JSON</button>
+        onClick={() => trigger('json')}>JSON · Structured data</button>
     </div>
   </details>
 }

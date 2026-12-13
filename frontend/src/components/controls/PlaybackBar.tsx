@@ -5,9 +5,12 @@ import { indexGraph } from '../canvas/graphModel'
 import { attachPlaybackClock, playbackSpeeds } from './playbackClock'
 import { eventIcons, ExecutionComparison, ExecutionHistory, ExecutionOutput, formatMetric, peakTrackedBytes } from './ExecutionDetails'
 
+import { RecordedLesson } from '../learning/RecordedLesson'
+
 type Drawer = 'history' | 'output' | 'comparison'
 
-export function PlaybackBar({ openSource }: { openSource?: () => void }) {
+export function PlaybackBar({ openSource, learning = false }: { openSource?: () => void; learning?: boolean }) {
+  const lessonId = useWorkspaceStore((state) => state.preset?.id)
   const trace = useWorkspaceStore((state) => state.trace)
   const baseline = useWorkspaceStore((state) => state.baselineTrace)
   const steps = useWorkspaceStore(selectSteps)
@@ -63,9 +66,9 @@ export function PlaybackBar({ openSource }: { openSource?: () => void }) {
 
   return <section className="execution-workbench" aria-label="Execution playback">
     <div className="playback" role="group" aria-label="Playback controls">
-      <div className="playback-label"><Terminal size={15} aria-hidden="true" /> Playback</div>
+      <div className="playback-label"><Terminal size={15} aria-hidden="true" /> {learning ? 'Watch Execution' : 'Playback'}</div>
       <div className="transport">
-        <button className="icon-button" title="First step" aria-label="First step" disabled={index === 0}
+        <button className="icon-button" hidden={learning} title="First step" aria-label="First step" disabled={index === 0}
           onClick={() => seek(0)}><SkipBack size={14} /></button>
         <button className="icon-button" title="Previous step" aria-label="Previous step" disabled={index === 0}
           onClick={() => seek(index - 1)}><ChevronLeft size={16} /></button>
@@ -73,7 +76,7 @@ export function PlaybackBar({ openSource }: { openSource?: () => void }) {
           disabled={!canPlay && !playing} onClick={() => setPlaying(!playing)}>{playing ? <Pause size={15} /> : <Play size={15} />}</button>
         <button className="icon-button" title="Next step" aria-label="Next step" disabled={atEnd}
           onClick={() => seek(index + 1)}><ChevronRight size={16} /></button>
-        <button className="icon-button" title="Last available step" aria-label="Last available step" disabled={atEnd}
+        <button className="icon-button" hidden={learning} title="Last available step" aria-label="Last available step" disabled={atEnd}
           onClick={() => seek(count - 1)}><SkipForward size={14} /></button>
         <button className="icon-button" title="Restart playback" aria-label="Restart playback" disabled={!count}
           onClick={restart}><RotateCcw size={14} /></button>
@@ -81,17 +84,26 @@ export function PlaybackBar({ openSource }: { openSource?: () => void }) {
       <input type="range" aria-label="Execution step" className="timeline" min={0} max={Math.max(0, count - 1)}
         value={index} aria-valuetext={count ? 'Step ' + (index + 1) + ' of ' + count : 'No recorded steps'}
         disabled={count < 2} onChange={(event) => seek(Number(event.target.value))} />
-      <span className="playback-count">{count ? (index + 1) + ' / ' + count : 'No trace'}</span>
+      <span className="playback-count">{count ? (index + 1) + ' / ' + count : learning ? 'No steps yet' : 'No trace'}</span>
       <select className="speed" aria-label="Playback speed" disabled={!canPlay} value={speed}
         onChange={(event) => setSpeed(Number(event.target.value))}>
-        {playbackSpeeds.map((value) => <option key={value} value={value}>{value}×</option>)}
+        {playbackSpeeds.map((value) => <option key={value} value={value}>{learning && value === 0.5 ? 'Slow (0.5×)' : learning && value === 1 ? 'Normal' : learning && value === 2 ? 'Fast (2×)' : value + '×'}</option>)}
       </select>
       {count > 0 && <label className="playback-follow">
-        <input type="checkbox" checked={follow} onChange={(event) => setFollow(event.target.checked)} /> Follow execution
+        <input type="checkbox" checked={follow} onChange={(event) => setFollow(event.target.checked)} /> {learning ? 'Follow the Code' : 'Follow execution'}
       </label>}
     </div>
 
-    <div className="execution-info">
+    {learning && <section className="step-explanation" aria-label="What is happening?">
+      <h3>What is happening?</h3>
+      {active ? <>
+        <p><strong>{active.operation_label}</strong></p>
+        <RecordedLesson id={lessonId} step={active} />
+        <small>Step {index + 1} of {count} · {active.file_path}, line {active.line}</small>
+        {sourceAvailable && <button className="button" onClick={() => inspectStep(index)}>Open this line</button>}
+      </> : <p>{phase === 'Trace stale' ? 'Run again to see steps for your latest changes.' : 'Run a supported example to watch what happens.'}</p>}
+    </section>}
+    <div className="execution-info" hidden={learning}>
       <div className="execution-indicators" data-phase={phase} role="status"><strong>{phase}</strong>{playback && <span>{playback}</span>}</div>
       {active && EventIcon && <div className="execution-operation" role="group" aria-label="Current operation" data-event={active.event}>
         <EventIcon size={15} aria-hidden="true" />
@@ -115,7 +127,7 @@ export function PlaybackBar({ openSource }: { openSource?: () => void }) {
     </div>
 
     {phase === 'Cancelled locally' && <p className="execution-summary">The client stopped listening. Server worker termination was not confirmed.</p>}
-    {trace && <div className="execution-summary" aria-label="Execution summary">
+    {trace && <div hidden={learning} className="execution-summary" aria-label="Execution summary">
       <span>{formatMetric(count)} recorded {count === 1 ? 'step' : 'steps'}</span>
       <span>Reported duration {formatMetric(trace.duration_ms)} ms</span>
       {peak !== null && <span>{trace.sandbox_mode === 'c_vm' ? 'Peak virtual heap' : 'Peak tracked allocations'} {formatMetric(peak)} B</span>}

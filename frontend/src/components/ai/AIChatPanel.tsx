@@ -17,6 +17,7 @@ export interface AIChatPanelProps {
   trace: ExecutionTraceResponse | null
   selectedNodeId: string | null
   onJumpToNode: (nodeId: string) => void
+  suggestedQuestion?: string
   onApplySuggestedCode: (path: string, content: string) => void
   /**
    * Accepted for host compatibility but not used: the panel scopes requests to the store's
@@ -88,7 +89,7 @@ function MessageBody({ message, graph, onJump }: { message: ChatMessage; graph: 
 
 /** Natural-language Q&A grounded in the verified graph, with citation pills and impact summary. */
 export function AIChatPanel({
-  graph, trace, selectedNodeId, onJumpToNode, onApplySuggestedCode,
+  graph, trace, selectedNodeId, onJumpToNode, onApplySuggestedCode, suggestedQuestion,
 }: AIChatPanelProps) {
   const { messages, pending, groups, groupsFor, groupsPending, push, syncScope, clearChat } = useAiSession()
   const files = useWorkspaceFiles()
@@ -268,6 +269,7 @@ export function AIChatPanel({
       </div>
 
       <form onSubmit={submit} className="flex gap-1.5">
+        {suggestedQuestion && !question && <button type="button" className="button question-starter" disabled={pending} onClick={() => setQuestion(suggestedQuestion)}>{suggestedQuestion}</button>}
         <input aria-label="Ask the assistant" value={question} onChange={(event) => setQuestion(event.target.value)}
           placeholder="e.g. Which modules depend on pricing?" disabled={pending}
           className="min-w-0 flex-1 rounded border border-[var(--line)] bg-[var(--canvas)] px-2 py-1.5 text-xs outline-none focus:border-[var(--execution)]" />
