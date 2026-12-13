@@ -190,7 +190,7 @@ describe('Vector foundation', () => {
     await useWorkspaceStore.getState().loadPreset(binarySearch.id)
     expect(fetch.mock.calls[2]?.[0]).toBe('/api/analyze')
     expect(JSON.parse(String(fetch.mock.calls[2]?.[1]?.body))).toEqual({
-      files, entry_file: 'main.py', language: 'auto', abstraction_level: 2,
+      files, entry_file: 'main.py', language: 'auto', abstraction_level: 3,
     })
 
     // Without Docker, edited Python is rejected without sending /api/execute.
@@ -211,6 +211,12 @@ describe('Vector foundation', () => {
   })
 
   it('forwards the central workspace safety gate to the editor Test Edit in Sandbox button', async () => {
+    // Edits keep the previous graph on the canvas, so React Flow mounts and needs ResizeObserver.
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((input: string) => {

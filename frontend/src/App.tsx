@@ -226,7 +226,8 @@ export default function App() {
           {(executionError || runError || exportError) && <div className="notice" role="alert">
             <CircleAlert size={16} aria-hidden="true" />{[executionError, runError, exportError].filter(Boolean).join(' ')}
           </div>}
-          {(analyzing || analysisPending) && <div className="operation-status" role="status">
+          {/* With a graph on screen the canvas shows its own non-blocking "Updating…" badge instead. */}
+          {(analyzing || analysisPending) && !hasGraph && <div className="operation-status" role="status">
             {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
             <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
           </div>}

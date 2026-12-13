@@ -43,6 +43,7 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
   const current = useWorkspaceStore(selectActiveExecutionNodeId)
   const previous = useWorkspaceStore(selectPreviousExecutionNodeId)
   const follow = useWorkspaceStore((state) => state.followExecution)
+  const recentlyChanged = useWorkspaceStore((state) => state.recentlyChangedNodeIds)
   const flow = useReactFlow<SkillFlowNode, SkillFlowEdge>()
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
@@ -158,14 +159,15 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
         targetPosition: direction === 'TB' ? Position.Top : Position.Left,
         ariaLabel: node.label + ', ' + node.kind + ', ' + node.file_path + ', line ' + node.start_line,
         className: [bottleneck && 'bottleneck-node', matched && 'matched-node',
-          impacted && 'impacted-node', dimmed && 'dimmed-node'].filter(Boolean).join(' '),
+          impacted && 'impacted-node', dimmed && 'dimmed-node', recentlyChanged.has(id) && 'changed-node'].filter(Boolean).join(' '),
         data: { node, children: children.length, canExpand: children.some((child) => {
           const entry = index.nodes.get(child)
           return entry ? atLevel(entry, level) : false
         }), direction, active: false, matched, impacted: !!impacted, bottleneck, onOpenSource },
       }]
     })
-  }, [index, visibleIds, layout, sizes, impact, flagByNode, matchSet, selected, direction, level, onOpenSource])
+  }, [index, visibleIds, layout, sizes, impact, flagByNode, matchSet, selected, direction, level, onOpenSource,
+    recentlyChanged])
   const nodes = useMemo(() => current && visible.has(current) ? staticNodes.map((node) => node.id === current
     ? { ...node, className: node.className + ' execution-node', data: { ...node.data, active: true } } : node)
     : staticNodes, [current, staticNodes, visible])
@@ -236,6 +238,7 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
       moreComponents={!!index && index.roots.length > rootLimit}
       revealComponents={() => setRootLimit((limit) => limit + rootPage)} notice={notice} />
     <div className="canvas-viewport" ref={viewport} aria-label="Skill tree canvas" role="region">
+      {pending && nodes.length > 0 && <div className="canvas-updating" role="status">Updating…</div>}
       {nodes.length > 0 ? <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         onNodesChange={measure} fitView fitViewOptions={{ padding: 0.2 }} minZoom={0.12} maxZoom={2}

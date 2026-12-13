@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CodeGraphResponse } from '../api/contracts'
 import {
-  executionEdge, expandSubtree, hierarchyPath, impactView, indexGraph, projectGraph, searchGraph, sourceNode, validGraphTopology,
+  atLevel, changedNodeIds, executionEdge, expandSubtree, hierarchyPath, impactView, indexGraph, projectGraph, searchGraph, sourceNode, validGraphTopology,
 } from '../components/canvas/graphModel'
 import { dependencyRoutes, layoutGraph, relationshipPath } from '../components/canvas/graphLayout'
 import { fixtureId as id, graphFixture } from './graphFixtures'
@@ -37,8 +37,14 @@ describe('canonical graph projection', () => {
     const opened = new Set([...initial, id(1)])
     expect(projectGraph(index, opened, 1)).toEqual([0, 1, 2, 3, 4].map(id))
     expect(projectGraph(index, opened, 2)).toContain(id(5))
-    expect(projectGraph(index, opened, 2)).not.toContain(id(7))
-    expect(projectGraph(index, opened, 3)).toContain(id(7))
+    // Loops and branches are visible at the Functions level, matching the backend's level-2 kinds.
+    expect(index.nodes.get(id(7))?.kind).toBe('branch')
+    expect(projectGraph(index, opened, 2)).toContain(id(7))
+    // Plain statements only appear at the Statements level.
+    const withStatementParent = new Set([...initial, id(2)])
+    expect(index.nodes.get(id(10))?.kind).toBe('statement')
+    expect(projectGraph(index, withStatementParent, 2)).not.toContain(id(10))
+    expect(projectGraph(index, withStatementParent, 3)).toContain(id(10))
     const withoutGroups = { ...graph, groups: [], nodes: graph.nodes.map((node) => ({ ...node, group_id: null })) }
     expect(validGraphTopology(withoutGroups)).toBe(true)
     expect(indexGraph(withoutGroups).groups.size).toBe(0)
@@ -157,4 +163,29 @@ describe('canonical graph projection', () => {
       if (size > 120) expect(expanded.truncated).toBe(true)
     }
   }, 20_000)
+})
+
+describe('level kinds and edit diffs', () => {
+  it('shows loops and branches at the Functions level', () => {
+    const node = graph.nodes[0]!
+    expect(atLevel({ ...node, kind: 'loop' }, 2)).toBe(true)
+    expect(atLevel({ ...node, kind: 'branch' }, 2)).toBe(true)
+    expect(atLevel({ ...node, kind: 'statement' }, 2)).toBe(false)
+    expect(atLevel({ ...node, kind: 'loop' }, 1)).toBe(false)
+  })
+
+  it('flags new and edited nodes but not nodes that only moved', () => {
+    const base = graph.nodes[5]!
+    const before = { ...graph, nodes: [
+      { ...base, id: 'm.py:L1:statement', label: 'total = 0', code_snippet: 'total = 0', start_line: 1, end_line: 1 },
+      { ...base, id: 'm.py:L2:statement', label: 'print(total)', code_snippet: 'print(total)', start_line: 2, end_line: 2 },
+    ] }
+    const after = { ...graph, nodes: [
+      { ...base, id: 'm.py:L1:statement', label: 'total = 1', code_snippet: 'total = 1', start_line: 1, end_line: 1 },
+      { ...base, id: 'm.py:L2:statement', label: 'x = 2', code_snippet: 'x = 2', start_line: 2, end_line: 2 },
+      { ...base, id: 'm.py:L3:statement', label: 'print(total)', code_snippet: 'print(total)', start_line: 3, end_line: 3 },
+    ] }
+    expect(changedNodeIds(before, after)).toEqual(new Set(['m.py:L1:statement', 'm.py:L2:statement']))
+    expect(changedNodeIds(after, after).size).toBe(0)
+  })
 })

@@ -90,6 +90,7 @@ class PythonAdapter(BaseLanguageAdapter):
         root = tree.root_node
 
         seen_ids: set[str] = {parsed.module_id}
+        qual_names: dict[str, str] = {}
         edge_counter = 0
 
         def add_edge(source: str, target: str, kind: EdgeKind, label: Optional[str] = None) -> None:
@@ -113,6 +114,31 @@ class PythonAdapter(BaseLanguageAdapter):
             seen_ids.add(node.id)
             parsed.nodes.append(node)
             return True
+
+        def add_statement(stmt_node: Any, parent_id: str, last_id: Optional[str]) -> Optional[str]:
+            """Add a simple-statement node chained after last_id; return the new flow tail."""
+            s_ln = stmt_node.start_point[0] + 1
+            e_ln = max(s_ln, stmt_node.end_point[0] + 1)
+            stmt_txt = lines[s_ln - 1].strip() if s_ln - 1 < len(lines) else _node_text(source_bytes, stmt_node).strip()
+            stmt_id = make_node_id(path, "statement", start_line=s_ln)
+            if add_node(
+                GraphNode(
+                    id=stmt_id,
+                    label=stmt_txt[:44],
+                    kind="statement",
+                    file_path=path,
+                    start_line=s_ln,
+                    end_line=e_ln,
+                    parent_id=parent_id,
+                    complexity=1,
+                    summary=f"Statement: {stmt_txt[:120]}",
+                    code_snippet=make_snippet(lines, s_ln, e_ln),
+                )
+            ):
+                if last_id:
+                    add_edge(last_id, stmt_id, "data_flow", "next")
+                return stmt_id
+            return last_id
 
         def walk_block(
             ts_node: Any,
@@ -143,7 +169,9 @@ class PythonAdapter(BaseLanguageAdapter):
                 elif ctype == "class_definition":
                     name_node = _child_by_field(child, "name")
                     cname = _node_text(source_bytes, name_node) if name_node else f"Class_{s_ln}"
-                    cls_id = make_node_id(path, "class", name=cname)
+                    cls_qual = f"{qual_names[parent_id]}.{cname}" if parent_id in qual_names else cname
+                    cls_id = make_node_id(path, "class", name=cls_qual)
+                    qual_names[cls_id] = cls_qual
                     add_node(
                         GraphNode(
                             id=cls_id,
@@ -168,8 +196,16 @@ class PythonAdapter(BaseLanguageAdapter):
                     fname = _node_text(source_bytes, name_node) if name_node else f"fn_{s_ln}"
                     params_node = _child_by_field(child, "parameters")
                     params_txt = _node_text(source_bytes, params_node) if params_node else "()"
-                    fn_id = make_node_id(path, "function", name=fname)
-                    parsed.defined_functions[fname] = fn_id
+                    if parent_id in qual_names:
+                        # Methods and nested functions: qualify by owner so same names never collide.
+                        fn_qual = f"{qual_names[parent_id]}.{fname}"
+                        fn_id = make_node_id(path, "function", name=fn_qual)
+                        parsed.defined_functions.setdefault(fname, fn_id)
+                    else:
+                        fn_qual = fname
+                        fn_id = make_node_id(path, "function", name=fname)
+                        parsed.defined_functions[fname] = fn_id
+                    qual_names[fn_id] = fn_qual
                     body = _child_by_field(child, "body")
                     branch_count = _count_ts_nodes(body, {"if_statement", "elif_clause", "for_statement", "while_statement"})
                     add_node(
@@ -290,6 +326,11 @@ class PythonAdapter(BaseLanguageAdapter):
                 else:
                     # Check for call expressions inside expressions/assignments
                     calls = _collect_ts_calls(child)
+                    if ctype in _TS_SIMPLE_STATEMENTS and not _is_ts_docstring(child):
+                        # Represent the line with a statement node unless a call node on the same
+                        # line will already stand for it (e.g. `print(total)`).
+                        if not any(c.start_point[0] == child.start_point[0] for c in calls):
+                            last_id = add_statement(child, parent_id, last_id)
                     for call_node in calls:
                         fn_expr = _child_by_field(call_node, "function")
                         if fn_expr is None:
@@ -381,6 +422,7 @@ class PythonAdapter(BaseLanguageAdapter):
 
         edge_counter = 0
         seen_ids: set[str] = {parsed.module_id}
+        qual_names: dict[str, str] = {}
 
         def add_edge(source: str, target: str, kind: EdgeKind, label: Optional[str] = None) -> None:
             nonlocal edge_counter
@@ -415,7 +457,9 @@ class PythonAdapter(BaseLanguageAdapter):
                 elif isinstance(stmt, ast.ImportFrom) and stmt.module:
                     parsed.pending_imports.append(PendingImport(parsed.module_id, stmt.module.split(".")[0]))
                 elif isinstance(stmt, ast.ClassDef):
-                    cls_id = make_node_id(path, "class", name=stmt.name)
+                    cls_qual = f"{qual_names[parent_id]}.{stmt.name}" if parent_id in qual_names else stmt.name
+                    cls_id = make_node_id(path, "class", name=cls_qual)
+                    qual_names[cls_id] = cls_qual
                     add_node(
                         GraphNode(
                             id=cls_id,
@@ -432,8 +476,15 @@ class PythonAdapter(BaseLanguageAdapter):
                     )
                     walk_stmts(stmt.body, cls_id, enclosing_fn, None)
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    fn_id = make_node_id(path, "function", name=stmt.name)
-                    parsed.defined_functions[stmt.name] = fn_id
+                    if parent_id in qual_names:
+                        fn_qual = f"{qual_names[parent_id]}.{stmt.name}"
+                        fn_id = make_node_id(path, "function", name=fn_qual)
+                        parsed.defined_functions.setdefault(stmt.name, fn_id)
+                    else:
+                        fn_qual = stmt.name
+                        fn_id = make_node_id(path, "function", name=stmt.name)
+                        parsed.defined_functions[stmt.name] = fn_id
+                    qual_names[fn_id] = fn_qual
                     args = ", ".join(a.arg for a in stmt.args.args)
                     add_node(
                         GraphNode(
@@ -517,6 +568,31 @@ class PythonAdapter(BaseLanguageAdapter):
                         add_edge(last_id, ret_id, "data_flow", "return")
                     last_id = ret_id
                 else:
+                    if isinstance(stmt, _AST_SIMPLE_STATEMENTS) and not _is_ast_docstring(stmt):
+                        has_call_on_line = any(
+                            isinstance(sub, ast.Call) and getattr(sub, "lineno", None) == s_ln
+                            for sub in ast.walk(stmt)
+                        )
+                        if not has_call_on_line:
+                            stmt_id = make_node_id(path, "statement", start_line=s_ln)
+                            txt = lines[s_ln - 1].strip() if s_ln - 1 < len(lines) else type(stmt).__name__
+                            if add_node(
+                                GraphNode(
+                                    id=stmt_id,
+                                    label=txt[:44],
+                                    kind="statement",
+                                    file_path=path,
+                                    start_line=s_ln,
+                                    end_line=e_ln,
+                                    parent_id=parent_id,
+                                    complexity=1,
+                                    summary=f"Statement: {txt[:120]}",
+                                    code_snippet=make_snippet(lines, s_ln, e_ln),
+                                )
+                            ):
+                                if last_id:
+                                    add_edge(last_id, stmt_id, "data_flow", "next")
+                                last_id = stmt_id
                     for sub in ast.walk(stmt):
                         if isinstance(sub, ast.Call):
                             cname = _ast_call_name(sub.func)
@@ -546,6 +622,55 @@ class PythonAdapter(BaseLanguageAdapter):
             return last_id
 
         walk_stmts(tree.body, parsed.module_id, None, parsed.module_id)
+
+
+_TS_SIMPLE_STATEMENTS = frozenset(
+    {
+        "expression_statement",
+        "pass_statement",
+        "break_statement",
+        "continue_statement",
+        "raise_statement",
+        "delete_statement",
+        "assert_statement",
+        "global_statement",
+        "nonlocal_statement",
+        "print_statement",
+        "exec_statement",
+        "type_alias_statement",
+    }
+)
+
+_AST_SIMPLE_STATEMENTS = (
+    ast.Assign,
+    ast.AugAssign,
+    ast.AnnAssign,
+    ast.Expr,
+    ast.Pass,
+    ast.Break,
+    ast.Continue,
+    ast.Raise,
+    ast.Delete,
+    ast.Assert,
+    ast.Global,
+    ast.Nonlocal,
+)
+
+
+def _is_ts_docstring(ts_node: Any) -> bool:
+    """True for a bare string-literal expression statement (docstring or no-op string)."""
+    if ts_node.type != "expression_statement":
+        return False
+    named = [c for c in ts_node.children if c.is_named]
+    return len(named) == 1 and named[0].type in ("string", "concatenated_string")
+
+
+def _is_ast_docstring(stmt: ast.stmt) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
 
 
 def _count_ts_nodes(ts_node: Any, types: set[str]) -> int:
