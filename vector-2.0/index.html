@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vector · Code explorer</title></head><body>
+<header><button id="menu" aria-label="Toggle sidebar"><i data-lucide="panel-left"></i></button><strong><svg width="32" height="32" viewBox="0 0 32 32"><path fill="#245aff" d="M0 4h9l7 13L23 4h9L16 32Z"/><path fill="#78a2ff" d="M12 4h8l-4 8Z"/></svg>Vector</strong><em>/</em><button id="project"></button><div class="grow"></div><button id="search"><i data-lucide="search"></i>Search code<kbd>Ctrl K</kbd></button><button class="outline" id="upload"><i data-lucide="folder-open"></i>Import</button><button id="export" class="blue"><i data-lucide="download"></i>Export<span> SVG</span></button></header>
+<main><aside><label>Views</label><nav></nav><hr><label>Explorer<button id="collapse" title="Expand or collapse folders"><i data-lucide="fold-vertical"></i></button></label><div id="tree"></div><footer></footer></aside>
+<section><div id="stage"><svg id="graph" xmlns="http://www.w3.org/2000/svg"></svg></div>
+<div class="heading"><div><h1></h1><small id="info"></small></div><div class="grow"></div><button id="filters" class="outline"><i data-lucide="list-filter"></i>Filters</button><button class="outline" id="fit" title="Fit to view"><i data-lucide="maximize"></i></button></div>
+<div id="context"></div><div id="tools"></div><div id="legend"></div>
+<div id="zoom"><button id="minus" aria-label="Zoom out">−</button><button id="percent"></button><button id="plus" aria-label="Zoom in">+</button></div>
+<button id="ask"><i data-lucide="sparkles"></i>Ask Vector about your code…<b><i data-lucide="arrow-up"></i></b></button>
+<div id="mini"></div></section><article hidden></article></main>
+<dialog></dialog><div id="notice" hidden></div><input type="file" multiple accept=".py,.cbl,.cob,.cpy" hidden id="files"><input type="file" webkitdirectory multiple hidden id="folder">
+<script type="module" src="/main.js"></script></body></html>
+

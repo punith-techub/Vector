@@ -1,3 +1,9 @@
+## Vector 2.0 prototype
+
+[Open the live demo](https://vector-codered-26.vercel.app) or see the [source and setup](vector-2.0/README.md) and [judge walkthrough](vector-2.0/AURA-Demo.md). Run npm ci and npm run dev from the vector-2.0 directory. The original workbench is documented below.
+
+---
+
 # Vector — Interactive Code Intelligence
 
 **Built by Team AURA** · CODERED'26 · UNISYS Problem Statement PS-02
