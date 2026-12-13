@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import PurePosixPath
 from typing import Any, Optional
 
@@ -10,6 +11,7 @@ from contracts.schemas import EdgeKind, GraphEdge, GraphNode, make_node_id
 
 from app.analyzer.base_adapter import (
     BaseLanguageAdapter,
+    ImportBinding,
     ParsedModule,
     PendingCall,
     PendingImport,
@@ -152,19 +154,13 @@ class PythonAdapter(BaseLanguageAdapter):
                 s_ln = child.start_point[0] + 1
                 e_ln = max(s_ln, child.end_point[0] + 1)
 
-                if ctype == "import_statement":
-                    text = _node_text(source_bytes, child)
-                    for part in text.replace("import", "").split(","):
-                        mod_name = part.strip().split(" as ")[0].strip().split(".")[0]
-                        if mod_name:
-                            parsed.pending_imports.append(PendingImport(parsed.module_id, mod_name))
-
-                elif ctype == "import_from_statement":
-                    mod_child = _child_by_field(child, "module_name")
-                    if mod_child is not None:
-                        mod_name = _node_text(source_bytes, mod_child).strip().lstrip(".").split(".")[0]
-                        if mod_name:
-                            parsed.pending_imports.append(PendingImport(parsed.module_id, mod_name))
+                if ctype in ("import_statement", "import_from_statement"):
+                    try:
+                        imp_tree = ast.parse(_node_text(source_bytes, child).strip())
+                    except SyntaxError:
+                        imp_tree = None
+                    for imp_stmt in (imp_tree.body if imp_tree else []):
+                        _record_import(parsed, imp_stmt)
 
                 elif ctype == "class_definition":
                     name_node = _child_by_field(child, "name")
@@ -322,6 +318,15 @@ class PythonAdapter(BaseLanguageAdapter):
                     if last_id:
                         add_edge(last_id, ret_id, "control_false" if parent_id.endswith("loop") else "data_flow", "return")
                     last_id = ret_id
+                    # Calls inside the returned expression resolve from the return's statement node.
+                    for call_node in _collect_ts_calls(child):
+                        fn_expr = _child_by_field(call_node, "function")
+                        if fn_expr is None:
+                            continue
+                        callee = re.sub(r"\s+", "", _node_text(source_bytes, fn_expr))
+                        parsed.pending_calls.append(
+                            PendingCall(ret_id, callee.split(".")[-1], enclosing_fn_id, callee=callee)
+                        )
 
                 else:
                     # Check for call expressions inside expressions/assignments
@@ -343,7 +348,9 @@ class PythonAdapter(BaseLanguageAdapter):
                         if add_node(
                             GraphNode(
                                 id=call_id,
-                                label=call_txt[:44],
+                                # Label with the whole source line (like the ast path) so
+                                # `avg = total / len(nums)` reads as the statement, not `len(nums)`.
+                                label=(lines[c_s - 1].strip() if c_s - 1 < len(lines) else call_txt)[:44],
                                 kind="call",
                                 file_path=path,
                                 start_line=c_s,
@@ -359,7 +366,7 @@ class PythonAdapter(BaseLanguageAdapter):
                             last_id = call_id
 
                         short_name = call_name.split(".")[-1]
-                        parsed.pending_calls.append(PendingCall(call_id, short_name, enclosing_fn_id))
+                        parsed.pending_calls.append(PendingCall(call_id, short_name, enclosing_fn_id, callee=re.sub(r"\s+", "", call_name)))
                         if short_name not in parsed.defined_functions and is_db_sink_name(call_name):
                             ext_id = make_node_id(path, "external", name=f"{parsed.module_stem}_db")
                             add_node(
@@ -451,11 +458,8 @@ class PythonAdapter(BaseLanguageAdapter):
             for stmt in stmts:
                 s_ln = getattr(stmt, "lineno", 1)
                 e_ln = getattr(stmt, "end_lineno", s_ln) or s_ln
-                if isinstance(stmt, ast.Import):
-                    for alias in stmt.names:
-                        parsed.pending_imports.append(PendingImport(parsed.module_id, alias.name.split(".")[0]))
-                elif isinstance(stmt, ast.ImportFrom) and stmt.module:
-                    parsed.pending_imports.append(PendingImport(parsed.module_id, stmt.module.split(".")[0]))
+                if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                    _record_import(parsed, stmt)
                 elif isinstance(stmt, ast.ClassDef):
                     cls_qual = f"{qual_names[parent_id]}.{stmt.name}" if parent_id in qual_names else stmt.name
                     cls_id = make_node_id(path, "class", name=cls_qual)
@@ -567,6 +571,13 @@ class PythonAdapter(BaseLanguageAdapter):
                     if last_id:
                         add_edge(last_id, ret_id, "data_flow", "return")
                     last_id = ret_id
+                    for sub in ast.walk(stmt):
+                        if isinstance(sub, ast.Call):
+                            cname = _ast_call_name(sub.func)
+                            if cname:
+                                parsed.pending_calls.append(
+                                    PendingCall(ret_id, cname.split(".")[-1], enclosing_fn, callee=cname)
+                                )
                 else:
                     if isinstance(stmt, _AST_SIMPLE_STATEMENTS) and not _is_ast_docstring(stmt):
                         has_call_on_line = any(
@@ -618,10 +629,35 @@ class PythonAdapter(BaseLanguageAdapter):
                                 if last_id:
                                     add_edge(last_id, call_id, "data_flow", "next")
                                 last_id = call_id
-                            parsed.pending_calls.append(PendingCall(call_id, cname.split(".")[-1], enclosing_fn))
+                            parsed.pending_calls.append(PendingCall(call_id, cname.split(".")[-1], enclosing_fn, callee=cname))
             return last_id
 
         walk_stmts(tree.body, parsed.module_id, None, parsed.module_id)
+
+
+def _record_import(parsed: ParsedModule, stmt: ast.stmt) -> None:
+    """Record module-level import edges and local name bindings for import-aware call resolution."""
+    if isinstance(stmt, ast.Import):
+        for alias in stmt.names:
+            parsed.pending_imports.append(PendingImport(parsed.module_id, alias.name.split(".")[0]))
+            if alias.asname:
+                parsed.import_bindings[alias.asname] = ImportBinding(alias.name)
+            else:
+                root = alias.name.split(".")[0]
+                parsed.import_bindings.setdefault(root, ImportBinding(root))
+    elif isinstance(stmt, ast.ImportFrom):
+        module = (stmt.module or "").strip(".")
+        if module:
+            parsed.pending_imports.append(PendingImport(parsed.module_id, module.split(".")[0]))
+        for alias in stmt.names:
+            if alias.name == "*":
+                continue
+            local = alias.asname or alias.name
+            if module:
+                parsed.import_bindings[local] = ImportBinding(module, alias.name)
+            else:  # `from . import util` binds a sibling module
+                parsed.pending_imports.append(PendingImport(parsed.module_id, alias.name))
+                parsed.import_bindings[local] = ImportBinding(alias.name)
 
 
 _TS_SIMPLE_STATEMENTS = frozenset(

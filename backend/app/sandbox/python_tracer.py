@@ -404,6 +404,10 @@ HARNESS_SCRIPT = textwrap.dedent(
 
             steps = []
             heap_registry = {}
+            # Strong refs to every tracked object: keeps id() values unique for the whole run so a
+            # new object can never inherit a collected object's virtual address/label. Kept out of
+            # heap_registry so emitted heap block dicts stay JSON-serializable.
+            heap_refs = {}
             heap_order = []
             next_heap_addr = [0x2000]
             last_flags = {"ZF": False, "LT": False, "GT": False}
@@ -413,7 +417,8 @@ HARNESS_SCRIPT = textwrap.dedent(
             last_user_ns = [time.perf_counter_ns()]
             timed_out_reason = [None]
 
-            def _alloc_heap_block(obj_id, label, size_bytes, step_idx):
+            def _alloc_heap_block(obj, label, size_bytes, step_idx):
+                obj_id = id(obj)
                 aligned = max(16, ((size_bytes + 7) // 8) * 8)
                 if obj_id in heap_registry:
                     blk = heap_registry[obj_id]
@@ -434,6 +439,7 @@ HARNESS_SCRIPT = textwrap.dedent(
                     "alloc_step": step_idx,
                 }
                 heap_registry[obj_id] = blk
+                heap_refs[obj_id] = obj
                 heap_order.append(obj_id)
                 return addr
 
@@ -502,7 +508,7 @@ HARNESS_SCRIPT = textwrap.dedent(
                                 oid = id(v_val)
                                 active_obj_ids.add(oid)
                                 points_to = _alloc_heap_block(
-                                    oid,
+                                    v_val,
                                     f"{v_name} ({type(v_val).__name__})",
                                     _estimate_size(v_val),
                                     step_idx,

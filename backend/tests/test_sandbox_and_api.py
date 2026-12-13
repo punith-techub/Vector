@@ -34,6 +34,14 @@ from contracts.schemas import (  # noqa: E402
     Preset,
 )
 
+
+@pytest.fixture(autouse=True)
+def _reset_docker_probe_caches():
+    """Docker availability results are cached briefly; isolate every test from that cache."""
+    docker_executor._clear_startup_cache()
+    yield
+    docker_executor._clear_startup_cache()
+
 client = TestClient(app)
 
 
@@ -1258,3 +1266,55 @@ def test_combined_output_limit_and_pure_tracer_comparison_eval(monkeypatch: pyte
     assert "POPPED_ONCE 0" in trace.stdout
     assert all(st.file_path == ".hidden.py" for st in trace.steps)
 
+
+
+def test_docker_availability_success_is_cached_but_failures_are_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    daemon_up = {"value": True}
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "info"]:
+            ok = daemon_up["value"]
+            return subprocess.CompletedProcess(cmd, 0 if ok else 1, stdout="27.0.0" if ok else "", stderr="" if ok else "down")
+        return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(docker_executor.shutil, "which", lambda _name: "/usr/bin/docker")
+    monkeypatch.setattr(docker_executor.subprocess, "run", fake_run)
+
+    assert docker_executor.check_docker_availability("img:test") == (True, "")
+    first = len(calls)
+    assert first == 2  # docker info + docker image inspect
+    assert docker_executor.check_docker_availability("img:test") == (True, "")
+    assert len(calls) == first  # served from the short positive cache
+
+    # Once the cache is dropped, a dead daemon is detected and never cached as success.
+    docker_executor._clear_startup_cache("img:test")
+    daemon_up["value"] = False
+    ok, reason = docker_executor.check_docker_availability("img:test")
+    assert ok is False and "unavailable" in reason
+    ok, _ = docker_executor.check_docker_availability("img:test")
+    assert ok is False
+    assert len(calls) == first + 2
+
+
+def test_python_heap_blocks_do_not_reuse_addresses_of_collected_objects() -> None:
+    # Each iteration frees two lists before allocating new ones, so CPython recycles their id()s.
+    code = "for i in range(20):\n    tmp = [i, i, i]\n    del tmp\n    other = [i]\n    del other\n"
+    trace = python_tracer.execute_python_isolated(
+        files=[CodeFile(path="heap_reuse.py", content=code)],
+        entry_file="heap_reuse.py",
+        inputs={},
+        max_steps=400,
+        node_spans=[],
+        timeout_sec=5.0,
+    )
+    assert trace.status == "ok", trace.stderr
+    blocks = {(blk.addr, blk.alloc_step) for step in trace.steps for blk in step.ram.heap_blocks}
+    addrs = {addr for addr, _ in blocks}
+    # 40 distinct short-lived lists -> 40 distinct virtual addresses (no address is handed to a new object).
+    assert len(addrs) == 40
+    assert len(blocks) == len(addrs)
+    for step in trace.steps:
+        for blk in step.ram.heap_blocks:
+            assert set(blk.model_dump()) == {"addr", "size_bytes", "label", "status", "alloc_step"}

@@ -120,7 +120,7 @@ class CAdapter(BaseLanguageAdapter):
                     inc = txt(ch)
                     m = re.search(r'"([^"]+)"', inc)
                     if m:
-                        parsed.pending_imports.append(PendingImport(parsed.module_id, PurePosixPath(m.group(1)).stem))
+                        parsed.pending_imports.append(PendingImport(parsed.module_id, m.group(1)))
 
                 elif ctype == "struct_specifier" and ch.child_by_field_name("body") is not None:
                     name_n = ch.child_by_field_name("name")

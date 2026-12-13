@@ -50,7 +50,7 @@ from app.ai.models import (
 
 logger = logging.getLogger("vector.ai.qa")
 
-_MAX_ANSWER_CHARS = 4000
+_MAX_ANSWER_CHARS = 6000
 _WORKFLOW_EDGE_KINDS = ("calls", "uses_db", "uses_api", "data_flow", "imports")
 _NARRATIVE_KINDS = ("function", "class", "external")
 
@@ -383,7 +383,7 @@ _CHAT_SYSTEM = (
     + GROUNDING_RULE
     + " Reference code inline as [file:line]. If the context is insufficient, say so plainly. "
     "When suggesting a code change, include it in one fenced code block that replaces the "
-    "selected node's lines. Keep answers under 200 words. Reply with JSON: "
+    "selected node's lines. Keep answers under 350 words. Reply with JSON: "
     '{"answer":"...","citations":[{"file_path":"...","line":1,"node_id":"..."}]}'
 )
 
@@ -609,7 +609,7 @@ def explain_diff(request: ExplainDiffRequest) -> ExplainDiffResponse:
 
     if changed and gemini_client.is_configured():
         selected = next((i for c in changed for i in c.node_ids), None)
-        context = pack_context(request.graph, request.current_trace, selected, max_chars=3500) if request.graph else {}
+        context = pack_context(request.graph, request.current_trace, selected, max_chars=12000) if request.graph else {}
         prompt = (
             "DIFF_HUNKS:\n" + "\n".join(hunks_text)[:2500] + "\n"
             + "RUNTIME_DELTA(JSON): " + (json.dumps(delta.model_dump()) if delta else "null") + "\n"

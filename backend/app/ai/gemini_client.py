@@ -23,7 +23,8 @@ logger = logging.getLogger("vector.ai.gemini")
 
 DEFAULT_MODEL = "gemini-2.5-flash"
 DEFAULT_TIMEOUT_SEC = 12.0
-_MAX_OUTPUT_TOKENS = 2048
+# Gemini 2.5 counts thinking tokens against this cap; too low truncates the JSON reply.
+_MAX_OUTPUT_TOKENS = 8192
 
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="vector-gemini")
 _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)

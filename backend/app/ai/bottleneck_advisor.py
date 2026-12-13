@@ -293,7 +293,7 @@ def _gemini_refine(
     request: BottleneckAdviceRequest, items: list[BottleneckAdvice]
 ) -> Optional[tuple[str, list[BottleneckAdvice]]]:
     context = (
-        pack_context(request.graph, request.trace, request.selected_node_id, max_chars=4500)
+        pack_context(request.graph, request.trace, request.selected_node_id, max_chars=12000)
         if request.graph
         else {}
     )

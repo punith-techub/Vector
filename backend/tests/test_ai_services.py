@@ -114,7 +114,7 @@ def test_context_packer_compact_on_live_multi_file_sample(order_app_live) -> Non
     _, graph, trace = order_app_live
     assert len({n.file_path for n in graph.nodes}) == 4
     context = pack_context(graph, trace, "db.save_order", "What breaks if I edit this function?")
-    assert len(serialize_context(context)) < 6000
+    assert len(serialize_context(context)) < DEFAULT_MAX_CHARS
     assert {n["id"] for n in context["nodes"]} <= {n.id for n in graph.nodes}
     assert "db.save_order" in {n["id"] for n in context["nodes"]}
 

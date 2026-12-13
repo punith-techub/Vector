@@ -1,13 +1,19 @@
 import { useId, useRef, useState } from 'react'
 import { Box, ChevronsUpDown } from 'lucide-react'
 import type { Preset } from '../../api/contracts'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkspaceStore } from '../../store/useWorkspaceStore'
 
 export function PresetSelector({ flushEditor, onLoad }: {
   flushEditor?: () => Promise<void>
   onLoad?: (id: string) => Promise<void>
 }) {
-  const { preset, presets, connection, connectionError, inputDraftPending, edited, loadPreset, connect } = useWorkspaceStore()
+  const { preset, presets, connection, connectionError, inputDraftPending, edited, loadPreset, connect } =
+    useWorkspaceStore(useShallow((state) => ({
+      preset: state.preset, presets: state.presets, connection: state.connection,
+      connectionError: state.connectionError, inputDraftPending: state.inputDraftPending, edited: state.edited,
+      loadPreset: state.loadPreset, connect: state.connect,
+    })))
   const lock = useRef(false)
   const [busy, setBusy] = useState(false)
   const [switchError, setSwitchError] = useState('')

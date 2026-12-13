@@ -24,6 +24,16 @@ class PendingCall:
     source_node_id: str
     target_name: str
     enclosing_fn_id: Optional[str] = None
+    # Full callee expression as written (e.g. "bb.helper", "self.run"); empty means target_name.
+    callee: str = ""
+
+
+@dataclass
+class ImportBinding:
+    """A local name bound by an import: `import b as bb` -> (b, None); `from c import f as g` -> (c, f)."""
+
+    module: str
+    attr: Optional[str] = None
 
 
 @dataclass
@@ -39,6 +49,7 @@ class ParsedModule:
     defined_functions: dict[str, str] = field(default_factory=dict)
     pending_imports: list[PendingImport] = field(default_factory=list)
     pending_calls: list[PendingCall] = field(default_factory=list)
+    import_bindings: dict[str, ImportBinding] = field(default_factory=dict)
     group_label: str = ""
     group_description: str = ""
 
