@@ -5,6 +5,7 @@ import type { Direction } from './graphLayout'
 import { useWorkspaceStore } from '../../store/useWorkspaceStore'
 
 type Props = {
+  learning?: boolean
   index: GraphIndex | null
   direction: Direction
   setDirection: (direction: Direction) => void
@@ -39,6 +40,9 @@ const impactOptions: Array<[ImpactFilter, string]> = [
 ]
 
 export function CanvasToolbar(props: Props) {
+  const impactLabel = (key: ImpactFilter, label: string) => props.learning
+    ? ({ upstream: 'What Uses This?', downstream: 'What Does This Use?', both: 'Both directions', off: 'Highlight relationships' })[key]
+    : label
   const level = useWorkspaceStore((state) => state.abstractionLevel)
   const setLevel = useWorkspaceStore((state) => state.setAbstractionLevel)
   const filter = useWorkspaceStore((state) => state.impactFilter)
@@ -81,7 +85,7 @@ export function CanvasToolbar(props: Props) {
         </form>
         <label className="abstraction">
           <Layers3 size={15} aria-hidden="true" />
-          <select aria-label="Abstraction level" disabled={!hasGraph || analyzing} value={level}
+          <select aria-label={props.learning ? 'Detail level' : 'Abstraction level'} disabled={!hasGraph || analyzing} value={level}
             onChange={(event) => {
               const level = Number(event.target.value)
               if (level === 1 || level === 2 || level === 3) void setLevel(level)
@@ -93,7 +97,7 @@ export function CanvasToolbar(props: Props) {
           value={filter} onChange={(event) => {
             const value = impactOptions.find(([key]) => key === event.target.value)
             if (value) setFilter(value[0])
-          }}>{impactOptions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>}
+          }}>{impactOptions.map(([key, label]) => <option key={key} value={key}>{impactLabel(key, label)}</option>)}</select>}
       </div>
     </div>
     {hasGraph && props.index && <>
@@ -121,7 +125,7 @@ export function CanvasToolbar(props: Props) {
           <button className="button" onClick={props.collapse}>Collapse all</button>
           <button className="button" onClick={props.resetExploration}>Reset tree</button>
         </div>
-        {props.index.groups.size > 0 && <GroupDirectory index={props.index} navigate={props.navigate} />}
+        {props.index.groups.size > 0 && <GroupDirectory learning={props.learning} index={props.index} navigate={props.navigate} />}
         <details className="graph-popover graph-legend">
           <summary className="button">Legend</summary>
           <div className="graph-popup">
@@ -192,11 +196,11 @@ function Symbols({ index, openSymbol }: { index: GraphIndex; openSymbol: Props['
   </details>
 }
 
-function GroupDirectory({ index, navigate }: { index: GraphIndex; navigate: (id: string) => void }) {
+function GroupDirectory({ index, navigate, learning }: { index: GraphIndex; navigate: Props['navigate']; learning?: boolean }) {
   const [active, setActive] = useState<string | null>(null)
   const [limit, setLimit] = useState(40)
   return <details className="graph-popover">
-    <summary className="button">Groups</summary>
+    <summary className="button">{learning ? 'Related Code' : 'Groups'}</summary>
     <div className="graph-popup" aria-label="Analyzer semantic groups">
       {[...index.groups.values()].map(({ group, members }) => <section key={group.id}>
         <button className="group-toggle" aria-expanded={active === group.id} onClick={() => {

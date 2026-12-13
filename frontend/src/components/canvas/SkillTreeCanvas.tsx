@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useState, type RefObject } from 'react'
-import { Background, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, type NodeChange } from '@xyflow/react'
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { Background, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, useNodesInitialized, type NodeChange } from '@xyflow/react'
 import { Network } from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import { selectActiveExecutionNodeId, selectActiveStep, selectPreviousExecutionNodeId, useWorkspaceStore } from '../../store/useWorkspaceStore'
@@ -22,13 +22,13 @@ const relationship = {
   uses_db: ['Database dependency', '#d99b76'], uses_api: ['API dependency', '#83b7c1'],
 } as const
 
-type Props = { viewport: RefObject<HTMLDivElement>; onRetry: () => void; onOpenSource?: (id: string) => void }
+type Props = { viewport: RefObject<HTMLDivElement>; onRetry: () => void; onOpenSource?: (id: string) => void; learning?: boolean; theme?: 'light' | 'dark' }
 
 export const SkillTreeCanvas = memo(function SkillTreeCanvas(props: Props) {
   return <ReactFlowProvider><GraphWorkspace {...props} /></ReactFlowProvider>
 })
 
-function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
+function GraphWorkspace({ viewport, onRetry, onOpenSource, learning = false, theme = 'dark' }: Props) {
   const graph = useWorkspaceStore((state) => state.graph)
   const preset = useWorkspaceStore((state) => state.preset)
   const offline = useWorkspaceStore((state) => state.connection === 'offline')
@@ -44,6 +44,30 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
   const previous = useWorkspaceStore(selectPreviousExecutionNodeId)
   const follow = useWorkspaceStore((state) => state.followExecution)
   const flow = useReactFlow<SkillFlowNode, SkillFlowEdge>()
+  const nodesInitialized = useNodesInitialized()
+  const initialFitDone = useRef(false)
+
+  useEffect(() => {
+    const element = viewport.current
+    if (!element || !nodesInitialized || !flow.viewportInitialized || initialFitDone.current) return
+    let frame = 0
+    function fitVisibleCanvas() {
+      if (initialFitDone.current || !element?.clientWidth || !element.clientHeight) return
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        if (!element.clientWidth || !element.clientHeight || initialFitDone.current) return
+        initialFitDone.current = true
+        void flow.fitView({ padding: 0.21, maxZoom: 1.15 })
+      })
+    }
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitVisibleCanvas)
+    observer?.observe(element)
+    fitVisibleCanvas()
+    return () => {
+      observer?.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [flow, nodesInitialized, viewport])
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [resultIndex, setResultIndex] = useState(0)
@@ -203,7 +227,7 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
 
   const heading = pending ? 'Analyzing source' : graph ? 'No graph nodes' : preset ? 'Graph unavailable' : 'No graph loaded'
   return <>
-    <CanvasToolbar index={index} direction={direction} setDirection={setDirection} query={query} setQuery={search}
+    <CanvasToolbar learning={learning} index={index} direction={direction} setDirection={setDirection} query={query} setQuery={search}
       resultIndex={resultIndex % Math.max(1, matches.length)} resultCount={matches.length}
       advanceSearch={(offset) => {
         setResultIndex((current) => matches.length ? (current + matches.length + offset) % matches.length : 0)
@@ -238,13 +262,13 @@ function GraphWorkspace({ viewport, onRetry, onOpenSource }: Props) {
     <div className="canvas-viewport" ref={viewport} aria-label="Skill tree canvas" role="region">
       {nodes.length > 0 ? <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
-        onNodesChange={measure} fitView fitViewOptions={{ padding: 0.2 }} minZoom={0.12} maxZoom={2}
-        colorMode="dark" nodesDraggable={false} nodesConnectable={false} elementsSelectable
+        onNodesChange={measure} minZoom={0.12} maxZoom={2}
+        colorMode={theme} nodesDraggable={false} nodesConnectable={false} elementsSelectable
         onNodeClick={(_event, node) => (onOpenSource ?? selectNode)(node.id)}
       >
-        <Background gap={24} size={1} color="#35383e" />
+        <Background gap={24} size={1} color={theme === 'light' ? '#a8bbc9' : '#35475b'} />
         {showMinimap && <MiniMap ariaLabel="Skill tree minimap" position="top-right" pannable zoomable style={minimapSize}
-          maskColor="rgba(16,17,19,.74)"
+          maskColor={theme === 'light' ? 'rgba(219,231,241,.76)' : 'rgba(16,17,19,.74)'}
           nodeColor={minimapNodeColor} />}
       </ReactFlow> : <div className="canvas-empty">
         <div className="empty-symbol"><Network size={29} aria-hidden="true" /></div>

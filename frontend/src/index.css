@@ -546,3 +546,39 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
   .vector-learning .lab-operations li { display:flex; flex-wrap:wrap; }
   .vector-learning .lab-operations label { min-width:0; flex:1 0 115px; }
 }
+
+.vector-learning .lesson-visuals { display:grid; grid-template-columns:minmax(0,1fr); }
+.vector-learning .map-column { display:flex; flex-direction:column; min-width:0; }
+.vector-learning .lesson-visuals .execution-workbench { min-width:0; }
+.vector-learning .step-explanation { overflow-wrap:anywhere; }
+.vector-learning .learning-output { padding:8px 14px; }
+.vector-learning .learning-output pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+@media (min-width:1100px) {
+  .learn-mode .lesson-visuals { grid-template-columns:minmax(0,1fr) minmax(300px,31%); }
+  .learn-mode .lesson-visuals .execution-workbench { border-inline-start:1px solid var(--line); }
+  .learn-mode .lesson-visuals .timeline { flex:1 0 100%; }
+}
+.vector-learning .learning-dialog::backdrop { background:#050b1780; }
+.vector-learning:has(.learning-dialog[open])[data-tour-step="0"] [data-tour-target="labs"],
+.vector-learning:has(.learning-dialog[open])[data-tour-step="1"] [data-tour-target="inputs"],
+.vector-learning:has(.learning-dialog[open])[data-tour-step="2"] [data-tour-target="run"],
+.vector-learning:has(.learning-dialog[open])[data-tour-step="3"] [data-tour-target="watch"],
+.vector-learning:has(.learning-dialog[open])[data-tour-step="4"] [data-tour-target="tools"] { outline:3px solid var(--accent); outline-offset:3px; }
+.vector-learning .skip-link:not(:focus) { clip-path:inset(50%); }
+
+.vector-learning .learning-dialog { inset:auto clamp(16px,4vw,52px) clamp(16px,4vw,52px) auto; margin:0; }
+.vector-learning .hardware[open] .hardware-body { max-height:none; overflow:visible; }
+
+.vector-learning .canvas-viewport .react-flow__attribution { background:var(--panel); }
+.vector-learning .canvas-viewport .react-flow__attribution a { color:var(--muted); }
+:root[data-theme="light"] .hardware-body [class*="text-[#FBBF24]"] { color:var(--warning); }
+.graph-simple .react-flow__minimap { display:none; }
+
+.lesson-files { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:12px 0; }
+.lesson-files .button { justify-content:space-between; }
+.lesson-files small { margin-inline-start:6px; }
+.order-lesson-map.graph-simple .impact { display:inline-flex; }
+
+.analysis-warnings { padding:10px 14px; border-bottom:1px solid var(--line); color:var(--muted); }
+.analysis-warnings summary { width:fit-content; color:var(--blue); text-decoration:underline; }
+.analysis-warnings ul { list-style:disc; padding-inline-start:20px; overflow-wrap:anywhere; }

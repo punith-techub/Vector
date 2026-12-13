@@ -35,7 +35,7 @@ export function LearningHome({ presets, loading, error, open, resume, retry, sou
         <span><Code2 size={21} /> Read the code</span><i /><span><ListOrdered size={21} /> Watch the steps</span><i /><span><Cpu size={21} /> Look inside memory</span>
       </div>
     </section>
-    <section id="learning-labs" aria-labelledby="learning-labs-title">
+    <section id="learning-labs" data-tour-target="labs" aria-labelledby="learning-labs-title">
       <h2 id="learning-labs-title">Learning Labs</h2>
       <p className="section-caption">Choose a topic and start with a working example.</p>
       {loading && <p role="status">Loading Learning Labs…</p>}

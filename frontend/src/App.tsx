@@ -39,6 +39,15 @@ function remember(key: string, value: string) {
   try { localStorage.setItem('vector-' + key, value) } catch { /* Storage may be unavailable. */ }
 }
 
+const lessonGlossary: Record<string, string> = {
+  'binary-search-lab': 'The target is the value to find. The start and end bound the part of the array the program is still searching.',
+  'stack-queue-sim': 'LIFO means last in, first out. FIFO means first in, first out.',
+  'c-dynamic-memory': 'The heap holds storage requested while a program runs. An allocation ID identifies a block so it can be resized or released later.',
+  'sorting-bottleneck': 'Bubble Sort swaps neighboring values. Quick Sort partitions values around a pivot.',
+  'order-transaction-app': 'A call is a request from one function to another. Follow the arrows to see where the request goes.',
+  'enterprise-multilang': 'Static analysis reads code without executing it. A procedure is a named block of code that performs a task.',
+}
+
 const commands = createWorkspaceCommands(flushMountedEditor)
 const tabs = [
   { id: 'source', label: 'Code', icon: Code2 },
@@ -83,16 +92,18 @@ export default function App() {
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [home, setHome] = useState(() => !useWorkspaceStore.getState().preset)
   const [advanced, setAdvanced] = useState(() => preference('mode') === 'advanced')
-  const [theme, setTheme] = useState(() => preference('theme') === 'light' ? 'light' : 'dark')
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => preference('theme') === 'light' ? 'light' : 'dark')
   const [tour, setTour] = useState(0)
   const [tourDone, setTourDone] = useState(() => preference('tour') === 'done')
   const tourDialog = useRef<HTMLDialogElement>(null)
+  const tourReturnScroll = useRef<number | null>(null)
   const [graphTools, setGraphTools] = useState(false)
   const [homeTarget, setHomeTarget] = useState<string | null>(null)
   const [choosing, setChoosing] = useState(false)
   const choiceLock = useRef(false)
   const [choiceError, setChoiceError] = useState('')
   const lesson = preset ? lessonFor(preset) : null
+  const showLessonFiles = preset?.id === 'order-transaction-app' || preset?.id === 'enterprise-multilang'
   const [visitedTools, setVisitedTools] = useState<Set<Tab>>(() => new Set())
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -111,6 +122,12 @@ export default function App() {
   useEffect(() => {
     document.getElementById(home ? 'learning-home' : 'workspace')?.focus({ preventScroll: true })
   }, [home])
+  useEffect(() => {
+    if (!tourDialog.current?.open) return
+    const target = ['labs', 'inputs', 'run', 'watch', 'tools'][tour]
+    const section = document.querySelector<HTMLElement>('[data-tour-target="' + target + '"]')
+    if (section?.getClientRects().length) section.scrollIntoView?.({ block: 'center' })
+  }, [tour])
   const retryCanvasConnection = useCallback(() => { void connect() }, [connect])
   const openSource = useCallback(() => {
     setInspectorOpen(true)
@@ -205,6 +222,12 @@ export default function App() {
 
   const editorRunDisabledReason = runReason ?? (!backendReady ? connectionLabel :
     running ? 'Execution is in progress.' : analyzing ? 'Wait for source analysis to finish.' : null)
+  const runHint = preset?.input_schema.executable === false
+    ? 'This lab is for reading code and exploring relationships.'
+    : !backendReady ? 'Connect to Vector to run this example.'
+    : runReason && preset?.language === 'python' && !workspace.health?.sandbox_startup_verified
+      ? 'Python runs need a verified Docker environment. You can still change inputs and explore the code.'
+      : editorRunDisabledReason
   const sourcePanel = SourcePanel ? <>{preset && runReason && <p className="editor-run-status" role="status">{runReason}</p>}
     <SourcePanel files={files} originalFiles={originalFiles} activeFile={activeFile}
     selectedNode={activeStep || analyzing || analysisPending ? null : selectedNode} activeStep={activeStep}
@@ -268,7 +291,7 @@ export default function App() {
   }} />
 
   return (
-    <div className={'workbench vector-learning ' + (advanced ? 'advanced-mode' : 'learn-mode')}>
+    <div className={'workbench vector-learning ' + (advanced ? 'advanced-mode' : 'learn-mode')} data-tour-step={tour}>
       <a href={home ? '#learning-home' : '#workspace'} className="skip-link">Skip to main content</a>
       <header className="topbar">
         <div className="brand">
@@ -286,7 +309,13 @@ export default function App() {
           </div>}
           <button className="icon-button" aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}</button>
-          <button className="button" onClick={() => { setTour(0); tourDialog.current?.showModal() }}>{tourDone ? 'Restart tour' : 'Help'}</button>
+          <button className="button" onClick={() => {
+            tourReturnScroll.current = window.scrollY
+            setTour(0)
+            tourDialog.current?.showModal()
+            const section = document.querySelector<HTMLElement>('[data-tour-target="labs"]')
+            section?.scrollIntoView?.({ block: 'center' })
+          }}>{tourDone ? 'Restart tour' : 'Help'}</button>
           {!home && <details className="playground-more">
             <summary className="button">More <ChevronDown size={14} /></summary>
             <div className="playground-menu">
@@ -303,9 +332,13 @@ export default function App() {
         </div>
       </header>
 
-      <dialog className="learning-dialog" ref={tourDialog} aria-labelledby="tour-title">
+      <dialog className="learning-dialog" ref={tourDialog} aria-labelledby="tour-title" aria-describedby="tour-description"
+        onClose={() => {
+          if (tourReturnScroll.current !== null) window.scrollTo({ top: tourReturnScroll.current })
+          tourReturnScroll.current = null
+        }}>
         <small>Learning tour · {tour + 1} of {tourSteps.length}</small>
-        <h2 id="tour-title">{(tourSteps[tour] ?? tourSteps[0])[0]}</h2><p>{(tourSteps[tour] ?? tourSteps[0])[1]}</p>
+        <h2 id="tour-title">{(tourSteps[tour] ?? tourSteps[0])[0]}</h2><p id="tour-description" aria-live="polite">{(tourSteps[tour] ?? tourSteps[0])[1]}</p>
         <div className="hero-actions">
           <button className="button" onClick={finishTour}>Skip tour</button>
           <button className="button run-button" onClick={() => tour + 1 === tourSteps.length ? finishTour() : setTour(tour + 1)}>
@@ -326,19 +359,25 @@ export default function App() {
       </>}
 
       <main id="workspace" hidden={home} className="workspace" tabIndex={-1}>
-        <section className="lesson-overview">
+        <section className="lesson-overview" data-tour-target="inputs">
           <p className="learning-kicker">{lesson?.category ?? 'Playground'}</p>
           <h1>{lesson?.title ?? 'Explore Your Code'}</h1>
           <p>{lesson?.concept}</p>
-          {preset && <details className="learn-more"><summary>Learn more</summary><p>{preset.description}</p></details>}
-          <InputTweakerPanel transport={transport} learning={!advanced} />
-          <div className="lesson-run">
+          {preset && <details className="learn-more"><summary>Learn more</summary><p>{advanced ? preset.description : lessonGlossary[preset.id] ?? preset.description}</p></details>}
+          {(advanced || preset?.input_schema.executable !== false) && <InputTweakerPanel transport={transport} learning={!advanced} />}
+          {!advanced && showLessonFiles && <div className="lesson-files" role="group" aria-label="Files in this lab">
+            <strong>Files in this lab</strong>
+            {files.map((file) => <button type="button" className="button" key={file.path} onClick={() => { setActiveFile(file.path); openSource() }}>
+              {file.path}<small>{file.language?.toUpperCase()}</small>
+            </button>)}
+          </div>}
+          <div className="lesson-run" data-tour-target="run">
             {preset?.input_schema.executable !== false &&
               <button className="button run-button" disabled={!canRun} onClick={() => void runCurrent()}>
                 <Play size={15} aria-hidden="true" />{running ? 'Running…' : 'Run Code'}
               </button>}
             {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
-            {!canRun && !running && <span role="status">{preset?.input_schema.executable === false ? 'Explore the source and graph in this lab.' : editorRunDisabledReason}</span>}
+            {!canRun && !running && <span role="status">{advanced ? editorRunDisabledReason : runHint}</span>}
           </div>
         </section>
         <section className="explorer" aria-label="Graph workspace">
@@ -353,14 +392,21 @@ export default function App() {
             {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
             <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
           </div>}
+          {!!graph?.warnings.length && <details className="analysis-warnings">
+            <summary>Analysis notes ({graph.warnings.length})</summary>
+            <ul>{graph.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+          </details>}
+          <div className="lesson-visuals">
+          <div className="map-column">
           {!advanced && <button className="button graph-tools-toggle" aria-expanded={graphTools} onClick={() => setGraphTools(!graphTools)}>Graph options</button>}
-          <div className={'lesson-map ' + (!advanced && !graphTools ? 'graph-simple' : '')}>
-            <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} onOpenSource={jumpToSource} />
-
+          <div className={'lesson-map ' + (!advanced && !graphTools ? 'graph-simple' : '') + (preset?.id === 'order-transaction-app' ? ' order-lesson-map' : '')}>
+            <SkillTreeCanvas key={preset?.id} viewport={viewport} onRetry={retryCanvasConnection} onOpenSource={jumpToSource} learning={!advanced} theme={theme} />
           </div>
-          <PlaybackBar openSource={openSource} learning={!advanced} />
+          </div>
+          <PlaybackBar openSource={openSource} learning={!advanced} runHint={!canRun && !running ? runHint : null} />
+          </div>
           <details className="hardware" open={hardwareOpen} onToggle={(event) => setHardwareOpen(event.currentTarget.open)}>
-            <summary><Cpu size={16} aria-hidden="true" /> <span>Inside the Computer</span><small>Memory &amp; simulated CPU</small><ChevronDown size={16} /></summary>
+            <summary><Cpu size={16} aria-hidden="true" /> <span>{advanced ? 'Inside the Computer' : 'Memory'}</span><small>{advanced ? 'Virtual memory and simulated CPU' : 'Inside the Computer'}</small><ChevronDown size={16} /></summary>
             {hardwareOpen && <div className="hardware-body">
               <PanelBoundary title="Hardware">
                 {HardwarePanel ? <HardwarePanel trace={trace} steps={hardwareSteps} currentStepIndex={currentStepIndex}
@@ -369,7 +415,7 @@ export default function App() {
             </div>}
           </details>
         </section>
-        <div className="learning-tools" aria-label="Learning tools">
+        <div className="learning-tools" data-tour-target="tools" aria-label="Learning tools">
           <button className="button" aria-expanded={inspectorOpen && tab === 'source'} aria-controls={panelId} onClick={openSource}><Code2 size={16} /> Code</button>
           <button className="button" aria-expanded={inspectorOpen && tab === 'assistant'} onClick={() => { setInspectorOpen(true); setTab('assistant') }}><MessageSquare size={16} /> Ask Vector</button>
           {advanced && <button className="button" aria-expanded={inspectorOpen && tab === 'bottlenecks'} onClick={() => { setInspectorOpen(true); setTab('bottlenecks') }}><Activity size={16} /> Make It Faster</button>}

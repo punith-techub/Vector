@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, FileCode, Pause, Play, RotateCcw, SkipBack, SkipForward, Terminal } from 'lucide-react'
 import { selectActiveStep, selectCanPlay, selectSteps, useWorkspaceStore } from '../../store/useWorkspaceStore'
 import { indexGraph } from '../canvas/graphModel'
@@ -9,7 +9,7 @@ import { RecordedLesson } from '../learning/RecordedLesson'
 
 type Drawer = 'history' | 'output' | 'comparison'
 
-export function PlaybackBar({ openSource, learning = false }: { openSource?: () => void; learning?: boolean }) {
+export function PlaybackBar({ openSource, learning = false, runHint }: { openSource?: () => void; learning?: boolean; runHint?: string | null }) {
   const lessonId = useWorkspaceStore((state) => state.preset?.id)
   const trace = useWorkspaceStore((state) => state.trace)
   const baseline = useWorkspaceStore((state) => state.baselineTrace)
@@ -52,8 +52,25 @@ export function PlaybackBar({ openSource, learning = false }: { openSource?: () 
   const atEnd = count === 0 || index >= count - 1
   const playback = playing ? (running && atEnd ? 'Waiting for next trace step' :
     running ? 'Playing buffered trace' : 'Replaying recorded trace') : count > 0 ? 'Paused' : null
+  const sortingObservations = useMemo(() => {
+    if (lessonId !== 'sorting-bottleneck' || !trace || trace.status !== 'ok') return null
+    let bubble = 0
+    let quick = 0
+    for (const step of trace.steps) {
+      const name = step.ram.stack_frames.at(-1)?.fn_name
+      if (name === 'bubble_sort') bubble++
+      if (name === 'quick_sort' || name === '_sort') quick++
+    }
+    return bubble > 0 && quick > 0 ? { bubble, quick } : null
+  }, [lessonId, trace])
   const EventIcon = active ? eventIcons[active.event] : null
   const peak = trace ? peakTrackedBytes(trace) : null
+  const learningStatus = running && !active ? 'Waiting for the first recorded step…'
+    : phase === 'Trace stale' ? 'Run again to see steps for your latest changes.'
+    : phase === 'Failed' ? 'The run stopped with an error. Review the message above or try again.'
+    : phase === 'Timed out' ? 'The run reached its time limit.'
+    : phase === 'Cancelled locally' ? 'Playback stopped receiving new steps.'
+    : runHint ?? 'Run the program to watch what happens.'
 
   function inspectStep(target: number) {
     seek(target)
@@ -64,7 +81,7 @@ export function PlaybackBar({ openSource, learning = false }: { openSource?: () 
     setDrawer((current) => current === name ? null : name)
   }
 
-  return <section className="execution-workbench" aria-label="Execution playback">
+  return <section className="execution-workbench" data-tour-target="watch" aria-label="Execution playback">
     <div className="playback" role="group" aria-label="Playback controls">
       <div className="playback-label"><Terminal size={15} aria-hidden="true" /> {learning ? 'Watch Execution' : 'Playback'}</div>
       <div className="transport">
@@ -101,7 +118,7 @@ export function PlaybackBar({ openSource, learning = false }: { openSource?: () 
         <RecordedLesson id={lessonId} step={active} />
         <small>Step {index + 1} of {count} · {active.file_path}, line {active.line}</small>
         {sourceAvailable && <button className="button" onClick={() => inspectStep(index)}>Open this line</button>}
-      </> : <p>{phase === 'Trace stale' ? 'Run again to see steps for your latest changes.' : 'Run a supported example to watch what happens.'}</p>}
+      </> : <p role="status">{learningStatus}</p>}
     </section>}
     <div className="execution-info" hidden={learning}>
       <div className="execution-indicators" data-phase={phase} role="status"><strong>{phase}</strong>{playback && <span>{playback}</span>}</div>
@@ -126,6 +143,15 @@ export function PlaybackBar({ openSource, learning = false }: { openSource?: () 
       </div>
     </div>
 
+    {learning && sortingObservations && count > 0 && <details className="learning-output">
+      <summary className="button">Compare recorded steps</summary>
+      <p>Bubble Sort recorded {sortingObservations.bubble} steps. Quick Sort recorded {sortingObservations.quick} steps.</p>
+      <p>These counts describe this recording. They do not measure which algorithm is always faster.</p>
+    </details>}
+    {learning && trace && <details className="learning-output">
+      <summary className="button">Program output</summary>
+      <ExecutionOutput key={epoch} trace={trace} />
+    </details>}
     {phase === 'Cancelled locally' && <p className="execution-summary">The client stopped listening. Server worker termination was not confirmed.</p>}
     {trace && <div hidden={learning} className="execution-summary" aria-label="Execution summary">
       <span>{formatMetric(count)} recorded {count === 1 ? 'step' : 'steps'}</span>
@@ -134,8 +160,8 @@ export function PlaybackBar({ openSource, learning = false }: { openSource?: () 
       <span>Sandbox {trace.sandbox_mode === 'c_vm' ? 'C VM · virtual addresses' : trace.sandbox_mode}</span>
       <span>{formatMetric(trace.bottlenecks.length)} {trace.bottlenecks.length === 1 ? 'bottleneck' : 'bottlenecks'}</span>
     </div>}
-    {drawer === 'history' && count > 0 && <ExecutionHistory key={epoch} current={index} steps={steps} seek={inspectStep} />}
-    {drawer === 'output' && trace && <ExecutionOutput key={epoch} trace={trace} />}
-    {drawer === 'comparison' && trace && <ExecutionComparison trace={trace} baseline={baseline} />}
+    {!learning && drawer === 'history' && count > 0 && <ExecutionHistory key={epoch} current={index} steps={steps} seek={inspectStep} />}
+    {!learning && drawer === 'output' && trace && <ExecutionOutput key={epoch} trace={trace} />}
+    {!learning && drawer === 'comparison' && trace && <ExecutionComparison trace={trace} baseline={baseline} />}
   </section>
 }

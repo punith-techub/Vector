@@ -26,7 +26,9 @@ export function RecordedLesson({ id, step }: { id?: string; step: TraceStep }) {
             ? values.length ? <ol className={label === 'Stack' ? 'recorded-stack' : 'recorded-cells'}>
               {(label === 'Stack' ? [...values].reverse() : values).map((value, index) => <li key={index}>{String(value)}</li>)}
             </ol> : <p>Empty at this step.</p>
-            : <p>No list was recorded for this structure at this step.</p>}
+            : label === 'Queue' && typeof variables?.queue?.value === 'string' && variables.queue.value.startsWith('deque(')
+              ? <p><code>{variables.queue.value}</code></p>
+              : <p>No list was recorded for this structure at this step.</p>}
         </div>
       ))}
     </div>
@@ -36,11 +38,20 @@ export function RecordedLesson({ id, step }: { id?: string; step: TraceStep }) {
     (id === 'binary-search-lab' ? fn_name === 'binary_search' : ['bubble_sort', 'quick_sort', '_sort'].includes(fn_name)) &&
     scalarList(variables.arr?.value))
   const values = scalarList(frame?.variables.arr?.value)
+  const midpoint = frame?.variables.mid?.value
+  const target = frame?.variables.key?.value
+  const comparedValue = values && typeof midpoint === 'number' && Number.isInteger(midpoint) && midpoint >= 0 ? values[midpoint] : undefined
+  const comparison = id === 'binary-search-lab' && typeof comparedValue === 'number' && typeof target === 'number' &&
+    /^(?:if arr\[mid\] == key:|elif arr\[mid\] < key:)$/.test(step.operation_label.trim())
+    ? `The program compares ${comparedValue} at index ${midpoint} with the target ${target}.`
+    : null
   if (!values) return <p>No array values were recorded at this step.</p>
   const indices = id === 'binary-search-lab' ? [
     ['low', 'Start'], ['mid', 'Middle'], ['high', 'End'],
   ] : []
   return <>
+    {comparison && <p>{comparison}</p>}
+    {id === 'sorting-bottleneck' && frame && <p>Recorded in {frame.fn_name === 'bubble_sort' ? 'Bubble Sort' : 'Quick Sort'}.</p>}
     <ol className="recorded-cells" aria-label="Recorded array">
       {values.map((value, index) => {
         const markers = indices.filter(([key]) => key && frame?.variables[key]?.value === index).map(([, label]) => label)

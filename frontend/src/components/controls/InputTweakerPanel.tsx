@@ -14,6 +14,7 @@ const operationLabels: Record<string, string> = {
   malloc: 'Allocate memory (malloc)', calloc: 'Allocate and initialize (calloc)',
   realloc: 'Resize memory (realloc)', free: 'Release memory (free)',
 }
+const sortingLabels: Record<string, string> = { both: 'Both algorithms', bubble: 'Bubble Sort', quick: 'Quick Sort' }
 const orderLabels: Record<string, string> = {
   tok_alice_pro: 'Alice · Pro (demo)', tok_bob_std: 'Bob · Standard (demo)',
   'SKU-402': 'Product 402 (SKU-402)', 'SKU-101': 'Product 101 (SKU-101)', 'SKU-999': 'Product 999 (SKU-999)',
@@ -143,8 +144,8 @@ function PresetInputs({ preset, transport, learning }: { preset: Preset; transpo
       </div>
       {mode === 'interactive' ? <div className="lab-fields">
         {preset.input_schema.fields.map((field) => <SchemaField key={field.name} field={field}
-          value={structured[field.name]} error={validation.errors[field.name]}
-          optionLabels={preset.id === 'order-transaction-app' ? orderLabels : learning ? operationLabels : undefined}
+          value={structured[field.name]} error={validation.errors[field.name]} sortingTools={preset.id === 'sorting-bottleneck'}
+          optionLabels={preset.id === 'order-transaction-app' ? orderLabels : learning ? { ...operationLabels, ...sortingLabels } : undefined}
           onChange={(value) => update({ mode: 'interactive', values: { ...structured, [field.name]: value } })} />)}
       </div> : <>
         <label>Preset inputs (JSON)

@@ -25,7 +25,7 @@ export function ExportMenu({ hasGraph, canRequestHtml, busy, onExport }: {
     <div className="export-options">
       <p>Current graph viewport</p>
       <button type="button" disabled={busy || !hasGraph} onClick={() => trigger('svg')}>SVG · Scalable diagram</button>
-      <button type="button" disabled={busy || !hasGraph} onClick={() => trigger('png')}>Download PNG</button>
+      <button type="button" disabled={busy || !hasGraph} onClick={() => trigger('png')}>PNG · Image for slides</button>
       <p>Analyzed graph and source</p>
       <button type="button" disabled={busy || !canRequestHtml}
         title={canRequestHtml ? 'Include the current workspace source and any completed trace' : 'Backend export is unavailable'}

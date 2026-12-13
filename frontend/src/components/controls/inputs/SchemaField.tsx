@@ -7,6 +7,7 @@ interface Props {
   value: unknown
   error?: string
   optionLabels?: Record<string, string>
+  sortingTools?: boolean
   onChange: (value: unknown) => void
 }
 
@@ -14,7 +15,7 @@ const text = (value: unknown) => typeof value === 'string' || typeof value === '
 const items = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const replace = (list: unknown[], index: number, value: unknown) => list.map((item, i) => index === i ? value : item)
 
-function NumberArray({ value, onChange, field }: Props) {
+function NumberArray({ value, onChange, field, sortingTools }: Props) {
   const array = items(value)
   const parsed = array.map(numericDraft)
   const canSort = parsed.every((item): item is number => typeof item === 'number' && Number.isFinite(item))
@@ -32,6 +33,10 @@ function NumberArray({ value, onChange, field }: Props) {
       <button type="button" className="button" disabled={!canSort || array.length < 2}
         onClick={() => { if (canSort) onChange([...parsed].sort((a, b) => a - b)) }}>Sort array</button>
     </div>
+    {sortingTools && <div className="input-actions">
+      <button type="button" className="button" onClick={() => onChange(Array.from({ length: 8 }, () => Math.floor(Math.random() * 99) + 1))}>Generate eight values</button>
+      <button type="button" className="button" disabled={array.length < 2} onClick={() => onChange([...array].reverse())}>Reverse values</button>
+    </div>}
     <label>Comma-separated values<input value={array.map(text).join(',')} placeholder="2, 5, 8"
       onChange={(event) => onChange(event.target.value ? event.target.value.split(',') : [])} /></label>
   </>

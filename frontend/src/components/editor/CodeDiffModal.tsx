@@ -8,6 +8,7 @@ import {
 } from './editorSync'
 
 export interface CodeDiffModalProps {
+  theme?: 'vs' | 'vs-dark'
   open: boolean
   onClose: () => void
   files: CodeFile[]
@@ -97,7 +98,7 @@ export function RuntimeDeltaCard({
 /** Before/After review of the user's inline edits: Monaco DiffEditor + runtime/memory delta + AI explanation. */
 export function CodeDiffModal({
   open, onClose, files, originals, initialPath, graph, baselineTrace, currentTrace, running,
-  canRunSandbox = true, runDisabledReason, onRunSandbox, onRevertFile, onJumpToNode,
+  theme = 'vs-dark', canRunSandbox = true, runDisabledReason, onRunSandbox, onRevertFile, onJumpToNode,
 }: CodeDiffModalProps) {
   const changed = useMemo(
     () => files.filter((file) => originals[file.path] !== undefined && originals[file.path] !== file.content),
@@ -212,7 +213,7 @@ export function CodeDiffModal({
             {file && (
               <div className="h-[44vh] min-h-[220px] overflow-hidden rounded border border-[var(--line)]" data-testid="vx-diff-editor">
                 <SafeDiffEditor original={originals[file.path] ?? ''} modified={file.content} language={monacoLanguage(file)}
-                  theme="vs-dark" originalModelPath={'original://' + file.path} modifiedModelPath={'modified://' + file.path}
+                  theme={theme} originalModelPath={'original://' + file.path} modifiedModelPath={'modified://' + file.path}
                   options={{ readOnly: true, renderSideBySide: true, minimap: { enabled: false }, fontSize: 12,
                     scrollBeyondLastLine: false, automaticLayout: true }} />
               </div>

@@ -123,7 +123,7 @@ export function RamVisualizer({ ram }: RamVisualizerProps) {
             </span>
             <span
               className="rounded bg-[#1B2230] px-1.5 py-0.5"
-              style={{ color: ram.fragmentation_pct > 0 ? '#FBBF24' : '#34D399' }}
+              style={{ color: ram.fragmentation_pct > 0 ? 'var(--warning)' : 'var(--success)' }}
             >
               Frag: {ram.fragmentation_pct.toFixed(1)}%
             </span>

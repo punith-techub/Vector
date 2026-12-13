@@ -194,6 +194,20 @@ describe('Input Lab controls', () => {
     expect(buildExecutionRequest(store())?.inputs).toEqual({ user_token: 'tok_bob_std', item_id: 'SKU-101', qty: 1, coupon: '' })
   })
 
+  it('generates and reverses sorting values without applying or running automatically', async () => {
+    await render(sorting)
+    const execute = vi.spyOn(api, 'execute')
+    await click('Generate eight values')
+    expect(store().inputs).toEqual(sorting.default_inputs)
+    expect(store().inputDraftPending).toBe(true)
+    const sample = Array.from({ length: 8 }, (_, index) => Number(field('Unsorted Array element ' + index).value))
+    expect(sample.every((number) => Number.isInteger(number) && number >= 1 && number <= 99)).toBe(true)
+    await click('Reverse values')
+    await click('Apply inputs')
+    expect(store().inputs.arr).toEqual([...sample].reverse())
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it('keeps raw and interactive drafts in sync including extra keys and rejects malformed JSON', async () => {
     await render(binary)
     await click('Advanced JSON')

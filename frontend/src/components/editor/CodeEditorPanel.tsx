@@ -383,7 +383,7 @@ export function CodeEditorPanel({
           }}
         />
       </div>
-      <CodeDiffModal
+      <CodeDiffModal theme={theme}
         open={diffOpen}
         onClose={() => setDiffOpen(false)}
         files={filesWithDrafts}
