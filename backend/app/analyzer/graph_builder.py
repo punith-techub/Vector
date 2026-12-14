@@ -13,9 +13,10 @@ from contracts.schemas import (
     GraphNode,
     SemanticGroup,
     make_node_id,
+    module_qualifier,
 )
 
-from app.analyzer.base_adapter import ParsedModule, make_edge_id
+from app.analyzer.base_adapter import ParsedModule, PendingCall, make_edge_id
 from app.analyzer.impact_engine import compute_impact_map
 from app.analyzer.registry import detect_file_language, get_adapter
 
@@ -96,6 +97,133 @@ def _filter_by_abstraction(
     return filtered_nodes, filtered_edges
 
 
+def _norm_path(path: str) -> str:
+    norm = path.replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+class _ModuleResolver:
+    """Resolve import targets and call targets across parsed modules without guessing on ambiguity."""
+
+    def __init__(self, modules: list[ParsedModule]) -> None:
+        self.modules = modules
+        self.by_path: dict[str, ParsedModule] = {}
+        self.by_qualifier: dict[str, list[ParsedModule]] = {}
+        self.by_name: dict[str, list[ParsedModule]] = {}
+        self.by_stem: dict[str, list[ParsedModule]] = {}
+        self.fn_owners: dict[str, list[str]] = {}
+        self.all_fn_ids: set[str] = set()
+        for pm in modules:
+            path = _norm_path(pm.file_path)
+            self.by_path[path] = pm
+            self.by_qualifier.setdefault(module_qualifier(path), []).append(pm)
+            self.by_name.setdefault(PurePosixPath(path).name, []).append(pm)
+            self.by_stem.setdefault(pm.module_stem, []).append(pm)
+            for fn_name, fn_id in pm.defined_functions.items():
+                self.fn_owners.setdefault(fn_name, []).append(fn_id)
+                self.all_fn_ids.add(fn_id)
+
+    @staticmethod
+    def _unique(found: list[ParsedModule]) -> Optional[ParsedModule]:
+        return found[0] if len(found) == 1 else None
+
+    def module(self, name: str) -> Optional[ParsedModule]:
+        """Map an import target (dotted module, include path, or bare stem) to exactly one module."""
+        if not name:
+            return None
+        path = _norm_path(name)
+        if path in self.by_path:
+            return self.by_path[path]
+        found = self._unique(self.by_name.get(PurePosixPath(path).name, []))
+        if found is not None and "." in PurePosixPath(path).name:
+            return found  # include "dir/foo.h" -> the only foo.h
+        dotted = path.replace("/", ".")
+        found = self._unique(self.by_qualifier.get(dotted, []))
+        if found is not None:
+            return found
+        suffix = [pm for q, pms in self.by_qualifier.items() if q.endswith("." + dotted) for pm in pms]
+        found = self._unique(suffix)
+        if found is not None:
+            return found
+        return self._unique(self.by_stem.get(dotted.split(".")[-1], [])) if "." not in dotted else None
+
+    @staticmethod
+    def _function_in(pm: ParsedModule, qualified: str) -> Optional[str]:
+        """Find `qualified` (e.g. "helper" or "Cls.method") defined in module pm."""
+        candidate = make_node_id(pm.file_path, "function", name=qualified)
+        if candidate in {*pm.defined_functions.values()}:
+            return candidate
+        if "." not in qualified:
+            return pm.defined_functions.get(qualified)
+        return None
+
+    def call(
+        self,
+        pm: ParsedModule,
+        call: PendingCall,
+        node_parent: dict[str, tuple[Optional[str], str]],
+    ) -> Optional[str]:
+        parts = [p for p in (call.callee or call.target_name).split(".") if p]
+        if not parts:
+            return None
+        name = parts[-1]
+
+        # self.method() / cls.method() -> the enclosing class's method
+        if len(parts) == 2 and parts[0] in ("self", "cls"):
+            owner = call.enclosing_fn_id
+            seen: set[str] = set()
+            while owner and owner not in seen:
+                seen.add(owner)
+                parent, kind = node_parent.get(owner, (None, ""))
+                if kind == "class":
+                    candidate = f"{owner}.{name}"
+                    if candidate in self.all_fn_ids:
+                        return candidate
+                    break
+                owner = parent
+
+        if len(parts) == 1:
+            # (a) defined in this module
+            local = pm.defined_functions.get(name)
+            if local:
+                return local
+            # (b) bound by `from m import f [as g]`
+            binding = pm.import_bindings.get(name)
+            if binding is not None and binding.attr:
+                target = self.module(binding.module)
+                if target is not None:
+                    found = self._function_in(target, binding.attr)
+                    if found:
+                        return found
+        else:
+            # (c) module_alias.func / pkg.mod.func / ImportedClass.method
+            binding = pm.import_bindings.get(parts[0])
+            if binding is not None:
+                if binding.attr is None:
+                    target = self.module(".".join([binding.module, *parts[1:-1]]))
+                    if target is not None:
+                        found = self._function_in(target, name)
+                        if found:
+                            return found
+                else:
+                    as_module = self.module(".".join([binding.module, binding.attr, *parts[1:-1]]))
+                    if as_module is not None:
+                        found = self._function_in(as_module, name)
+                        if found:
+                            return found
+                    owner_mod = self.module(binding.module)
+                    if owner_mod is not None:
+                        found = self._function_in(owner_mod, ".".join([binding.attr, *parts[1:]]))
+                        if found:
+                            return found
+
+        # (d) unique global bare-name match only; ambiguous names are never guessed
+        owners = self.fn_owners.get(name, [])
+        return owners[0] if len(owners) == 1 else None
+
+
 def build_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
     """Parse all source files via LanguageAdapters, resolve cross-file links, and compute NetworkX impact."""
     if not request.files:
@@ -146,8 +274,10 @@ def build_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
     all_edges: list[GraphEdge] = []
     groups: list[SemanticGroup] = []
 
-    module_by_stem: dict[str, str] = {}
-    fn_lookup: dict[str, str] = {}
+    resolver = _ModuleResolver(parsed_modules)
+    stem_counts: dict[str, int] = {}
+    for pm in parsed_modules:
+        stem_counts[pm.module_stem] = stem_counts.get(pm.module_stem, 0) + 1
     seen_node_ids: set[str] = set()
     seen_edge_ids: set[str] = set()
     existing_edge_pairs: set[tuple[str, str, str]] = set()
@@ -178,11 +308,8 @@ def build_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
         )
 
     for idx, pm in enumerate(parsed_modules):
-        module_by_stem[pm.module_stem] = pm.module_id
-        for fn_name, fn_id in pm.defined_functions.items():
-            fn_lookup.setdefault(fn_name, fn_id)
-
-        group_id = f"grp-{pm.module_stem}"
+        # Same-stem files (foo.c + foo.h, pkg/a/util.py + pkg/b/util.py) get path-based group IDs.
+        group_id = f"grp-{pm.module_stem}" if stem_counts[pm.module_stem] == 1 else f"grp-{_norm_path(pm.file_path)}"
         group_node_ids: list[str] = []
 
         for node in pm.nodes:
@@ -228,14 +355,15 @@ def build_code_graph(request: AnalyzeRequest) -> CodeGraphResponse:
         )
 
     # Resolve cross-file imports & function calls
+    node_parent = {n.id: (n.parent_id, n.kind) for n in all_nodes}
     for pm in parsed_modules:
         for imp in pm.pending_imports:
-            target_mod = module_by_stem.get(imp.target_stem)
-            if target_mod:
-                append_edge(imp.source_module_id, target_mod, "imports", f"import {imp.target_stem}")
+            target_pm = resolver.module(imp.target_stem)
+            if target_pm is not None:
+                append_edge(imp.source_module_id, target_pm.module_id, "imports", f"import {imp.target_stem}")
 
         for call in pm.pending_calls:
-            target_fn = fn_lookup.get(call.target_name)
+            target_fn = resolver.call(pm, call, node_parent)
             if target_fn and target_fn != call.enclosing_fn_id:
                 append_edge(call.source_node_id, target_fn, "calls", f"call {call.target_name}")
 

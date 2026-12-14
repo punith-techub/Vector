@@ -116,7 +116,8 @@ export function searchGraph(index: GraphIndex, query: string): string[] {
 export function atLevel(node: GraphNode, level: AbstractionLevel): boolean {
   if (level === 3) return true
   if (node.kind === 'module' || node.kind === 'external') return true
-  return level === 2 && (node.kind === 'class' || node.kind === 'function' || node.kind === 'call')
+  return level === 2 && (node.kind === 'class' || node.kind === 'function' || node.kind === 'call' ||
+    node.kind === 'loop' || node.kind === 'branch')
 }
 
 export function projectGraph(index: GraphIndex, expanded: ReadonlySet<string>, level: AbstractionLevel,
@@ -177,4 +178,23 @@ export function executionEdge(index: GraphIndex, previous: string | null, curren
   if (!previous || !current || previous === current || !index.nodes.has(current)) return
   const matches = index.outgoing.get(previous)?.filter((edge) => edge.target === current)
   if (matches?.length === 1) return matches[0]?.id
+}
+
+/**
+ * Node ids in `next` whose content did not exist in `previous`. Nodes are compared by file, kind, label and
+ * snippet rather than by id, because statement ids embed line numbers: inserting one line would otherwise
+ * flag every node below it as changed even though only the inserted code is new.
+ */
+export function changedNodeIds(previous: CodeGraphResponse, next: CodeGraphResponse): Set<string> {
+  const signature = (node: GraphNode) => [node.file_path, node.kind, node.label, node.code_snippet].join('\u0000')
+  const before = new Map<string, number>()
+  for (const node of previous.nodes) before.set(signature(node), (before.get(signature(node)) ?? 0) + 1)
+  const changed = new Set<string>()
+  for (const node of next.nodes) {
+    const key = signature(node)
+    const remaining = before.get(key) ?? 0
+    if (remaining > 0) before.set(key, remaining - 1)
+    else changed.add(node.id)
+  }
+  return changed
 }

@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,14 @@ from contracts.schemas import (  # noqa: E402
     Preset,
 )
 
+
+@pytest.fixture(autouse=True)
+def _reset_docker_probe_caches():
+    """Docker availability results are cached briefly; isolate every test from that cache."""
+    docker_executor._clear_startup_cache()
+    yield
+    docker_executor._clear_startup_cache()
+
 client = TestClient(app)
 
 
@@ -53,7 +62,7 @@ def test_presets_catalog_and_schemas() -> None:
     resp = client.get("/api/presets")
     assert resp.status_code == 200
     raw = resp.json()
-    assert len(raw) == 6
+    assert len(raw) == 7
     presets = [Preset.model_validate(item) for item in raw]
     ids = [p.id for p in presets]
     assert ids == [
@@ -63,6 +72,7 @@ def test_presets_catalog_and_schemas() -> None:
         "sorting-bottleneck",
         "order-transaction-app",
         "enterprise-multilang",
+        "chess-engine",
     ]
     order_preset = next(p for p in presets if p.id == "order-transaction-app")
     assert [f.path for f in order_preset.files] == ["api.py", "auth.py", "pricing.py", "db.py"]
@@ -254,16 +264,21 @@ def test_multifile_order_app_execution() -> None:
 
 
 def test_infinite_loop_safety_python_and_c() -> None:
-    # Untrusted custom infinite loop cannot execute in local mode via API; inner tracer & C VM enforce max_steps.
+    # Untrusted custom infinite loop cannot execute in local mode via API. Past max_steps the Python
+    # harness stops recording but its wall-clock watchdog still stops the loop; the C VM enforces max_steps.
+    t_start = time.perf_counter()
     py_trace = python_tracer.execute_python_isolated(
         files=[CodeFile(path="loop.py", content="while True:\n    pass\n")],
         entry_file="loop.py",
         inputs={},
         max_steps=30,
         node_spans=[],
+        timeout_sec=2.0,
     )
     assert py_trace.status == "timeout"
     assert len(py_trace.steps) == 30
+    assert "exceeding" in py_trace.stderr
+    assert time.perf_counter() - t_start < 4.0
 
     c_resp = client.post(
         "/api/execute",
@@ -1258,3 +1273,90 @@ def test_combined_output_limit_and_pure_tracer_comparison_eval(monkeypatch: pyte
     assert "POPPED_ONCE 0" in trace.stdout
     assert all(st.file_path == ".hidden.py" for st in trace.steps)
 
+
+
+def test_docker_availability_success_is_cached_but_failures_are_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    daemon_up = {"value": True}
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "info"]:
+            ok = daemon_up["value"]
+            return subprocess.CompletedProcess(cmd, 0 if ok else 1, stdout="27.0.0" if ok else "", stderr="" if ok else "down")
+        return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(docker_executor.shutil, "which", lambda _name: "/usr/bin/docker")
+    monkeypatch.setattr(docker_executor.subprocess, "run", fake_run)
+
+    assert docker_executor.check_docker_availability("img:test") == (True, "")
+    first = len(calls)
+    assert first == 2  # docker info + docker image inspect
+    assert docker_executor.check_docker_availability("img:test") == (True, "")
+    assert len(calls) == first  # served from the short positive cache
+
+    # Once the cache is dropped, a dead daemon is detected and never cached as success.
+    docker_executor._clear_startup_cache("img:test")
+    daemon_up["value"] = False
+    ok, reason = docker_executor.check_docker_availability("img:test")
+    assert ok is False and "unavailable" in reason
+    ok, _ = docker_executor.check_docker_availability("img:test")
+    assert ok is False
+    assert len(calls) == first + 2
+
+
+def test_python_heap_blocks_do_not_reuse_addresses_of_collected_objects() -> None:
+    # Each iteration frees two lists before allocating new ones, so CPython recycles their id()s.
+    code = "for i in range(20):\n    tmp = [i, i, i]\n    del tmp\n    other = [i]\n    del other\n"
+    trace = python_tracer.execute_python_isolated(
+        files=[CodeFile(path="heap_reuse.py", content=code)],
+        entry_file="heap_reuse.py",
+        inputs={},
+        max_steps=400,
+        node_spans=[],
+        timeout_sec=5.0,
+    )
+    assert trace.status == "ok", trace.stderr
+    blocks = {(blk.addr, blk.alloc_step) for step in trace.steps for blk in step.ram.heap_blocks}
+    addrs = {addr for addr, _ in blocks}
+    # 40 distinct short-lived lists -> 40 distinct virtual addresses (no address is handed to a new object).
+    assert len(addrs) == 40
+    assert len(blocks) == len(addrs)
+    for step in trace.steps:
+        for blk in step.ram.heap_blocks:
+            assert set(blk.model_dump()) == {"addr", "size_bytes", "label", "status", "alloc_step"}
+
+
+def test_python_trace_truncates_at_max_steps_but_program_runs_to_completion() -> None:
+    program = (
+        "total = 0\n"
+        "for i in range(20000):\n"
+        "    total += i\n"
+        "def finish(value):\n"
+        "    return value * 2\n"
+        "print('done', finish(total))\n"
+    )
+    trace = python_tracer.execute_python_isolated(
+        files=[CodeFile(path="long_run.py", content=program)],
+        entry_file="long_run.py",
+        inputs={},
+        max_steps=50,
+        node_spans=[],
+        timeout_sec=5.0,
+    )
+    assert trace.status == "ok"
+    assert "done " + str(sum(range(20000)) * 2) in trace.stdout
+    assert len(trace.steps) == 50
+    assert "[TRACE_TRUNCATED]" in trace.stderr
+
+
+def test_python_untruncated_run_has_no_truncation_notice() -> None:
+    trace = python_tracer.execute_python_isolated(
+        files=[CodeFile(path="short.py", content="x = 1\nprint(x + 1)\n")],
+        entry_file="short.py",
+        inputs={},
+        max_steps=400,
+        node_spans=[],
+    )
+    assert trace.status == "ok"
+    assert "[TRACE_TRUNCATED]" not in trace.stderr

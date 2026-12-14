@@ -28,6 +28,14 @@ from app.sandbox.docker_executor import (  # noqa: E402
 )
 from contracts.schemas import CodeFile, ExecutionTraceResponse, HealthResponse, Preset  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _reset_docker_probe_caches():
+    """Docker availability results are cached briefly; isolate every test from that cache."""
+    docker_executor._clear_startup_cache()
+    yield
+    docker_executor._clear_startup_cache()
+
 pytestmark = pytest.mark.docker_integration
 client = TestClient(app)
 

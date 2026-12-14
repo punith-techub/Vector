@@ -320,6 +320,413 @@ REAL FUNCTION TRACE_NORM(M, N)
 END FUNCTION TRACE_NORM
 """
 
+_CHESS_MAIN_CODE = r'''"""Vector chess engine: search for the best move, verify move generation, or self-play."""
+
+from board import parse_fen, render, square_name, START_FEN
+from movegen import in_check, is_attacked, legal_moves, make_move, perft
+from search import MATE, best_move
+
+
+def move_text(move):
+    frm, to, promo = move
+    return square_name(frm) + square_name(to) + promo
+
+
+def describe(score):
+    if abs(score) >= MATE - 100:
+        plies = MATE - abs(score)
+        return f"mate in {(plies + 1) // 2}" + ("" if score > 0 else " (against us)")
+    return f"{score / 100:+.2f} pawns"
+
+
+fen = __INPUTS__.get("fen", START_FEN)
+depth = int(__INPUTS__.get("depth", 2))
+mode = __INPUTS__.get("mode", "best_move")
+plies = int(__INPUTS__.get("plies", 4))
+
+def validate(pos):
+    """Reject positions the move generator cannot play from (bad FEN or impossible board)."""
+    if len(pos.squares) != 64:
+        return "FEN board must describe exactly 64 squares"
+    if pos.squares.count("K") != 1 or pos.squares.count("k") != 1:
+        return "each side needs exactly one king"
+    if any(pos.squares[sq] in "Pp" for sq in list(range(8)) + list(range(56, 64))):
+        return "pawns cannot stand on the first or last rank"
+    waiting = "b" if pos.side == "w" else "w"
+    king = pos.squares.index("K" if waiting == "w" else "k")
+    if is_attacked(pos, king, pos.side):
+        return "the side not to move is in check, so this position is impossible"
+    return None
+
+
+def run(position):
+    print(render(position))
+    print(f"{'White' if position.side == 'w' else 'Black'} to move, {len(legal_moves(position))} legal moves")
+    if mode == "perft":
+        for d in range(1, depth + 1):
+            print(f"perft({d}) = {perft(position, d)}")
+    elif mode == "self_play":
+        for ply in range(plies):
+            move, score, stats = best_move(position, depth)
+            if move is None:
+                print("Game over:", "checkmate" if in_check(position) else "stalemate")
+                break
+            print(f"{ply + 1}. {move_text(move)}  ({describe(score)}, {stats['nodes']} nodes)")
+            position = make_move(position, move)
+        print(render(position))
+    else:
+        move, score, stats = best_move(position, depth)
+        if move is None:
+            print("No legal moves:", "checkmate" if in_check(position) else "stalemate")
+        else:
+            print(f"Best move: {move_text(move)}  ({describe(score)})")
+            print(f"Searched {stats['nodes']} nodes, {stats['cutoffs']} alpha-beta cutoffs")
+
+
+position = parse_fen(fen)
+problem = validate(position)
+if problem:
+    print(f"Invalid position: {problem}")
+else:
+    run(position)
+'''
+
+_CHESS_BOARD_CODE = r'''"""Board state: 64 squares (a1 = 0 ... h8 = 63), FEN parsing and printing."""
+
+START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+FILES = "abcdefgh"
+
+
+class Position:
+    def __init__(self, squares, side, castling, ep, halfmove=0, fullmove=1):
+        self.squares = squares  # 64 chars: '.' empty, 'PNBRQK' white, 'pnbrqk' black
+        self.side = side  # 'w' or 'b' to move
+        self.castling = castling  # subset of 'KQkq' ('' if none)
+        self.ep = ep  # en-passant target square index, or None
+        self.halfmove = halfmove
+        self.fullmove = fullmove
+
+
+def square_name(sq):
+    return FILES[sq % 8] + str(sq // 8 + 1)
+
+
+def parse_square(name):
+    return (int(name[1]) - 1) * 8 + FILES.index(name[0])
+
+
+def color_of(piece):
+    return "w" if piece.isupper() else "b"
+
+
+def parse_fen(fen):
+    parts = fen.split()
+    squares = ["."] * 64
+    rank = 7
+    file = 0
+    for ch in parts[0]:
+        if ch == "/":
+            rank -= 1
+            file = 0
+        elif ch.isdigit():
+            file += int(ch)
+        elif ch in "PNBRQKpnbrqk" and 0 <= rank < 8 and file < 8:
+            squares[rank * 8 + file] = ch
+            file += 1
+        else:
+            return Position([], "w", "", None)  # malformed: main.validate() reports it
+    side = parts[1] if len(parts) > 1 else "w"
+    castling = parts[2] if len(parts) > 2 and parts[2] != "-" else ""
+    ep = parse_square(parts[3]) if len(parts) > 3 and parts[3] != "-" else None
+    halfmove = int(parts[4]) if len(parts) > 4 else 0
+    fullmove = int(parts[5]) if len(parts) > 5 else 1
+    return Position(squares, side, castling, ep, halfmove, fullmove)
+
+
+def render(pos):
+    rows = []
+    for rank in range(7, -1, -1):
+        row = " ".join(pos.squares[rank * 8 + f] for f in range(8))
+        rows.append(f"{rank + 1} | {row}")
+    rows.append("    " + " ".join(FILES))
+    return "\n".join(rows)
+'''
+
+_CHESS_MOVEGEN_CODE = r'''"""Legal move generation: pawns (double push, en passant, promotion), pieces, castling."""
+
+from board import Position, color_of
+
+KNIGHT_STEPS = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
+KING_STEPS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+BISHOP_DIRS = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+ROOK_DIRS = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+PROMOTIONS = "qrbn"
+
+
+def on_board(rank, file):
+    return 0 <= rank < 8 and 0 <= file < 8
+
+
+def is_attacked(pos, sq, by_side):
+    """True if square `sq` is attacked by any piece of `by_side`."""
+    rank, file = divmod(sq, 8)
+    pawn, knight, king = ("P", "N", "K") if by_side == "w" else ("p", "n", "k")
+    bishop, rook, queen = ("B", "R", "Q") if by_side == "w" else ("b", "r", "q")
+    pawn_rank = rank - 1 if by_side == "w" else rank + 1
+    for df in (-1, 1):
+        if on_board(pawn_rank, file + df) and pos.squares[pawn_rank * 8 + file + df] == pawn:
+            return True
+    for dr, df in KNIGHT_STEPS:
+        r, f = rank + dr, file + df
+        if on_board(r, f) and pos.squares[r * 8 + f] == knight:
+            return True
+    for dr, df in KING_STEPS:
+        r, f = rank + dr, file + df
+        if on_board(r, f) and pos.squares[r * 8 + f] == king:
+            return True
+    for dirs, slider in ((BISHOP_DIRS, bishop), (ROOK_DIRS, rook)):
+        for dr, df in dirs:
+            r, f = rank + dr, file + df
+            while on_board(r, f):
+                piece = pos.squares[r * 8 + f]
+                if piece != ".":
+                    if piece == slider or piece == queen:
+                        return True
+                    break
+                r, f = r + dr, f + df
+    return False
+
+
+def king_square(pos, side):
+    return pos.squares.index("K" if side == "w" else "k")
+
+
+def in_check(pos):
+    enemy = "b" if pos.side == "w" else "w"
+    return is_attacked(pos, king_square(pos, pos.side), enemy)
+
+
+def _pawn_moves(pos, sq, rank, file, moves):
+    forward = 1 if pos.side == "w" else -1
+    start_rank = 1 if pos.side == "w" else 6
+    last_rank = 7 if pos.side == "w" else 0
+    one = sq + 8 * forward
+    if pos.squares[one] == ".":
+        if rank + forward == last_rank:
+            for promo in PROMOTIONS:
+                moves.append((sq, one, promo))
+        else:
+            moves.append((sq, one, ""))
+            two = sq + 16 * forward
+            if rank == start_rank and pos.squares[two] == ".":
+                moves.append((sq, two, ""))
+    for df in (-1, 1):
+        if not on_board(rank + forward, file + df):
+            continue
+        target = sq + 8 * forward + df
+        victim = pos.squares[target]
+        if (victim != "." and color_of(victim) != pos.side) or target == pos.ep:
+            if rank + forward == last_rank:
+                for promo in PROMOTIONS:
+                    moves.append((sq, target, promo))
+            else:
+                moves.append((sq, target, ""))
+
+
+def _step_moves(pos, sq, rank, file, steps, moves):
+    for dr, df in steps:
+        r, f = rank + dr, file + df
+        if on_board(r, f):
+            target = pos.squares[r * 8 + f]
+            if target == "." or color_of(target) != pos.side:
+                moves.append((sq, r * 8 + f, ""))
+
+
+def _slide_moves(pos, sq, rank, file, dirs, moves):
+    for dr, df in dirs:
+        r, f = rank + dr, file + df
+        while on_board(r, f):
+            target = pos.squares[r * 8 + f]
+            if target == ".":
+                moves.append((sq, r * 8 + f, ""))
+            else:
+                if color_of(target) != pos.side:
+                    moves.append((sq, r * 8 + f, ""))
+                break
+            r, f = r + dr, f + df
+
+
+def _castle_moves(pos, moves):
+    side, enemy = pos.side, ("b" if pos.side == "w" else "w")
+    base = 0 if side == "w" else 56
+    king_flag, queen_flag = ("K", "Q") if side == "w" else ("k", "q")
+    rook = "R" if side == "w" else "r"
+    if is_attacked(pos, base + 4, enemy):
+        return
+    if king_flag in pos.castling and pos.squares[base + 7] == rook:
+        if pos.squares[base + 5] == "." and pos.squares[base + 6] == ".":
+            if not is_attacked(pos, base + 5, enemy) and not is_attacked(pos, base + 6, enemy):
+                moves.append((base + 4, base + 6, ""))
+    if queen_flag in pos.castling and pos.squares[base] == rook:
+        if pos.squares[base + 1] == "." and pos.squares[base + 2] == "." and pos.squares[base + 3] == ".":
+            if not is_attacked(pos, base + 3, enemy) and not is_attacked(pos, base + 2, enemy):
+                moves.append((base + 4, base + 2, ""))
+
+
+def pseudo_moves(pos):
+    moves = []
+    for sq, piece in enumerate(pos.squares):
+        if piece == "." or color_of(piece) != pos.side:
+            continue
+        rank, file = divmod(sq, 8)
+        kind = piece.lower()
+        if kind == "p":
+            _pawn_moves(pos, sq, rank, file, moves)
+        elif kind == "n":
+            _step_moves(pos, sq, rank, file, KNIGHT_STEPS, moves)
+        elif kind == "k":
+            _step_moves(pos, sq, rank, file, KING_STEPS, moves)
+            _castle_moves(pos, moves)
+        elif kind == "b":
+            _slide_moves(pos, sq, rank, file, BISHOP_DIRS, moves)
+        elif kind == "r":
+            _slide_moves(pos, sq, rank, file, ROOK_DIRS, moves)
+        else:
+            _slide_moves(pos, sq, rank, file, BISHOP_DIRS + ROOK_DIRS, moves)
+    return moves
+
+
+_ROOK_HOMES = {0: "Q", 7: "K", 56: "q", 63: "k"}
+
+
+def make_move(pos, move):
+    """Return the new Position after `move` (positions are never mutated)."""
+    frm, to, promo = move
+    squares = list(pos.squares)
+    piece = squares[frm]
+    captured = squares[to]
+    squares[frm] = "."
+    if piece in "Pp" and to == pos.ep:
+        squares[to - 8 if piece == "P" else to + 8] = "."  # en-passant capture
+    if promo:
+        piece = promo.upper() if pos.side == "w" else promo
+    squares[to] = piece
+    if piece in "Kk" and abs(to - frm) == 2:  # castling: move the rook too
+        rook_from, rook_to = (frm + 3, frm + 1) if to > frm else (frm - 4, frm - 1)
+        squares[rook_to] = squares[rook_from]
+        squares[rook_from] = "."
+    castling = pos.castling
+    if piece == "K":
+        castling = castling.replace("K", "").replace("Q", "")
+    elif piece == "k":
+        castling = castling.replace("k", "").replace("q", "")
+    for sq in (frm, to):
+        if sq in _ROOK_HOMES:
+            castling = castling.replace(_ROOK_HOMES[sq], "")
+    ep = (frm + to) // 2 if piece in "Pp" and abs(to - frm) == 16 else None
+    halfmove = 0 if piece in "Pp" or captured != "." else pos.halfmove + 1
+    fullmove = pos.fullmove + (1 if pos.side == "b" else 0)
+    side = "b" if pos.side == "w" else "w"
+    return Position(squares, side, castling, ep, halfmove, fullmove)
+
+
+def legal_moves(pos):
+    """Pseudo-legal moves that do not leave our own king in check."""
+    legal = []
+    for move in pseudo_moves(pos):
+        after = make_move(pos, move)
+        if not is_attacked(after, king_square(after, pos.side), after.side):
+            legal.append(move)
+    return legal
+
+
+def perft(pos, depth):
+    """Count leaf positions `depth` plies deep (standard move-generator correctness test)."""
+    if depth == 0:
+        return 1
+    total = 0
+    for move in legal_moves(pos):
+        total += perft(make_move(pos, move), depth - 1)
+    return total
+'''
+
+_CHESS_EVALUATE_CODE = r'''"""Static evaluation in centipawns from White's point of view."""
+
+PIECE_VALUES = {"p": 100, "n": 320, "b": 330, "r": 500, "q": 900, "k": 0}
+CENTER_BONUS = [0, 1, 2, 3, 3, 2, 1, 0]  # by file / rank: pieces like the middle
+
+
+def evaluate(pos):
+    score = 0
+    for sq, piece in enumerate(pos.squares):
+        if piece == ".":
+            continue
+        rank, file = divmod(sq, 8)
+        kind = piece.lower()
+        value = PIECE_VALUES[kind]
+        if kind in "nb":
+            value += 4 * (CENTER_BONUS[rank] + CENTER_BONUS[file])
+        elif kind == "p":
+            advance = rank if piece == "P" else 7 - rank
+            value += 5 * advance + 2 * CENTER_BONUS[file]
+        score += value if piece.isupper() else -value
+    return score
+'''
+
+_CHESS_SEARCH_CODE = r'''"""Negamax alpha-beta search with capture-first move ordering and mate detection."""
+
+from evaluate import PIECE_VALUES, evaluate
+from movegen import in_check, legal_moves, make_move
+
+MATE = 100000
+
+
+def order_moves(pos, moves):
+    def score(move):
+        victim = pos.squares[move[1]]
+        gain = PIECE_VALUES[victim.lower()] if victim != "." else 0
+        return gain + (800 if move[2] == "q" else 0)
+
+    return sorted(moves, key=score, reverse=True)
+
+
+def negamax(pos, depth, alpha, beta, ply, stats):
+    stats["nodes"] += 1
+    if depth == 0:
+        if in_check(pos) and not legal_moves(pos):
+            return -MATE + ply  # checkmated at the horizon
+        sign = 1 if pos.side == "w" else -1
+        return sign * evaluate(pos)
+    moves = legal_moves(pos)
+    if not moves:
+        return -MATE + ply if in_check(pos) else 0  # checkmate or stalemate
+    best = -MATE - 1
+    for move in order_moves(pos, moves):
+        score = -negamax(make_move(pos, move), depth - 1, -beta, -alpha, ply + 1, stats)
+        if score > best:
+            best = score
+        if score > alpha:
+            alpha = score
+        if alpha >= beta:
+            stats["cutoffs"] += 1
+            break
+    return best
+
+
+def best_move(pos, depth):
+    stats = {"nodes": 0, "cutoffs": 0}
+    moves = order_moves(pos, legal_moves(pos))
+    best, best_score = None, -MATE - 1
+    alpha, beta = -MATE - 1, MATE + 1
+    for move in moves:
+        score = -negamax(make_move(pos, move), depth - 1, -beta, -alpha, 1, stats)
+        if score > best_score:
+            best, best_score = move, score
+        if score > alpha:
+            alpha = score
+    return best, best_score, stats
+'''
+
 PRESETS: list[Preset] = [
     Preset(
         id="binary-search-lab",
@@ -497,6 +904,65 @@ PRESETS: list[Preset] = [
             fields=[],
         ),
         description="Java, COBOL, and FORTRAN enterprise modules proving pluggable multi-language AST analysis.",
+    ),
+    Preset(
+        id="chess-engine",
+        title="Chess Engine Lab",
+        category="Algorithms & Search",
+        language="python",
+        files=[
+            CodeFile(path="main.py", content=_CHESS_MAIN_CODE, language="python"),
+            CodeFile(path="board.py", content=_CHESS_BOARD_CODE, language="python"),
+            CodeFile(path="movegen.py", content=_CHESS_MOVEGEN_CODE, language="python"),
+            CodeFile(path="evaluate.py", content=_CHESS_EVALUATE_CODE, language="python"),
+            CodeFile(path="search.py", content=_CHESS_SEARCH_CODE, language="python"),
+        ],
+        entry_file="main.py",
+        default_inputs={
+            "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
+            "depth": 2,
+            "mode": "best_move",
+            "plies": 4,
+        },
+        max_steps=500,
+        input_schema=PresetInputSchema(
+            kind="game",
+            executable=True,
+            fields=[
+                InputFieldSchema(
+                    name="fen",
+                    label="Position (FEN)",
+                    widget="string",
+                    description="Board position in FEN. Default: White to move and mate in one (Scholar's mate).",
+                ),
+                InputFieldSchema(
+                    name="depth",
+                    label="Search depth (plies)",
+                    widget="number_slider",
+                    description="How many half-moves the alpha-beta search looks ahead.",
+                    min=1,
+                    max=3,
+                    step=1,
+                ),
+                InputFieldSchema(
+                    name="mode",
+                    label="Engine mode",
+                    widget="select",
+                    description="best_move searches the position; perft counts legal positions; self_play plays the engine against itself.",
+                    options=["best_move", "perft", "self_play"],
+                ),
+                InputFieldSchema(
+                    name="plies",
+                    label="Self-play half-moves",
+                    widget="number_slider",
+                    description="Number of half-moves to play in self_play mode.",
+                    min=1,
+                    max=12,
+                    step=1,
+                ),
+            ],
+        ),
+        description="Complete chess engine: FEN parsing, legal move generation (castling, en passant, promotion), evaluation and alpha-beta search across 5 modules.",
     ),
 ]
 

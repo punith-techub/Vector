@@ -61,7 +61,7 @@ def run_smoke_checks(base_url: str | None = None) -> int:
     r_presets = get_fn("/api/presets")
     presets = [Preset.model_validate(p) for p in r_presets.json()]
     presets_by_id = {p.id: p for p in presets}
-    record("GET /api/presets", len(presets) == 6, f"ids={[p.id for p in presets]}")
+    record("GET /api/presets", len(presets) == 7, f"ids={[p.id for p in presets]}")
 
     # 4. Binary Search Trace
     bs = presets_by_id["binary-search-lab"]

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { SkillTreeCanvas } from '../components/canvas/SkillTreeCanvas'
 import * as layout from '../components/canvas/graphLayout'
 import { api } from '../api/client'
-import { useWorkspaceStore } from '../store/useWorkspaceStore'
+import { AUTO_EXPAND_NODE_LIMIT, useWorkspaceStore } from '../store/useWorkspaceStore'
 import { binarySearch, trace, traceStep } from './fixtures'
 import { fixtureId as id, graphFixture } from './graphFixtures'
 
@@ -68,8 +68,9 @@ it('navigates real hierarchy and preserves layout during ordinary execution tick
   }
 })
 
-it('preserves valid expansion and selection across reanalysis, including a deliberately collapsed tree', async () => {
-  const graph = graphFixture(25)
+it('preserves valid expansion and selection across reanalysis of a large graph, including a deliberately collapsed tree', async () => {
+  // Above AUTO_EXPAND_NODE_LIMIT the saved expansion is kept rather than everything opening.
+  const graph = graphFixture(AUTO_EXPAND_NODE_LIMIT + 10)
   const store = useWorkspaceStore.getState
   useWorkspaceStore.setState({
     graph, graphInitialized: true, preset: binarySearch, selectedNodeId: id(1), expandedNodeIds: new Set([id(3), 'removed']),
@@ -82,4 +83,21 @@ it('preserves valid expansion and selection across reanalysis, including a delib
   await store().setAbstractionLevel(1)
   expect(store().expandedNodeIds.size).toBe(0)
   expect(store().selectedNodeId).toBe(id(1))
+})
+
+it('opens a small graph fully expanded after analysis', async () => {
+  const graph = graphFixture(25)
+  useWorkspaceStore.setState({ graph: null, graphInitialized: false, preset: binarySearch, expandedNodeIds: new Set() })
+  vi.spyOn(api, 'analyze').mockResolvedValue(graph)
+  await useWorkspaceStore.getState().analyze()
+  const parents = new Set(graph.nodes.flatMap((node) => node.parent_id ? [node.parent_id] : []))
+  expect(useWorkspaceStore.getState().expandedNodeIds).toEqual(parents)
+})
+
+it('opens only the root of a large graph on first analysis', async () => {
+  const graph = graphFixture(AUTO_EXPAND_NODE_LIMIT + 1)
+  useWorkspaceStore.setState({ graph: null, graphInitialized: false, preset: binarySearch, expandedNodeIds: new Set() })
+  vi.spyOn(api, 'analyze').mockResolvedValue(graph)
+  await useWorkspaceStore.getState().analyze()
+  expect(useWorkspaceStore.getState().expandedNodeIds).toEqual(new Set([graph.root_node_id]))
 })

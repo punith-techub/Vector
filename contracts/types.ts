@@ -62,7 +62,8 @@ export type PresetSchemaKind =
   | 'heap_lab'
   | 'sorting'
   | 'order_app'
-  | 'analysis_only';
+  | 'analysis_only'
+  | 'game';
 
 export type PresetId =
   | 'binary-search-lab'
@@ -287,6 +288,8 @@ export interface Preset {
   default_inputs: Record<string, unknown>;
   input_schema: PresetInputSchema;
   description: string;
+  /** Trace step budget for runs of this preset (1..5000). Defaults to 400 when absent. */
+  max_steps?: number;
 }
 
 export interface ExportRequest {

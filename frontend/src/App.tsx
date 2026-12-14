@@ -1,8 +1,9 @@
-import { Component, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Activity, Box, ChevronDown, CircleAlert, Code2, Cpu, GitBranch,
   MessageSquare, PanelRight, Play, SquareTerminal,
 } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { selectEditorStep, selectSteps, useWorkspaceStore } from './store/useWorkspaceStore'
 import { SkillTreeCanvas } from './components/canvas/SkillTreeCanvas'
 import { InputTweakerPanel } from './components/controls/InputTweakerPanel'
@@ -20,6 +21,8 @@ import {
   clearAssistantConversation,
   flushMountedEditor,
 } from './components/teammatePanels'
+import { buildExplodedModel } from './components/explode/nodeMemoryModel'
+import { NodeExplodedView } from './components/explode/NodeExplodedView'
 
 const commands = createWorkspaceCommands(flushMountedEditor)
 const tabs = [
@@ -54,13 +57,51 @@ function UnavailablePanel({ title }: { title: string }) {
   </div>
 }
 
+function HardwareSection({ onJumpToNode }: { onJumpToNode: (id: string) => void }) {
+  const trace = useWorkspaceStore((state) => state.trace)
+  const steps = useWorkspaceStore(selectSteps)
+  const currentStepIndex = useWorkspaceStore((state) => state.currentStepIndex)
+  const navigateToStep = useWorkspaceStore((state) => state.navigateToStep)
+  return HardwarePanel ? <HardwarePanel trace={trace} steps={steps} currentStepIndex={currentStepIndex}
+    onSelectStep={navigateToStep} onJumpToNode={onJumpToNode} /> : <UnavailablePanel title="Hardware" />
+}
+
+function ExplodedViewHost() {
+  const explodedNodeId = useWorkspaceStore((state) => state.explodedNodeId)
+  const graph = useWorkspaceStore((state) => state.graph)
+  const steps = useWorkspaceStore(selectSteps)
+  const currentStepIndex = useWorkspaceStore((state) => state.currentStepIndex)
+  const navigateToStep = useWorkspaceStore((state) => state.navigateToStep)
+  const closeExplodedView = useWorkspaceStore((state) => state.closeExplodedView)
+  // The C VM snapshots RAM after each line runs; the Python tracer snapshots it before.
+  const timing = useWorkspaceStore((state) => (state.trace?.sandbox_mode ?? (state.preset?.language === 'c' ? 'c_vm' : null)) === 'c_vm'
+    ? 'after' as const : 'before' as const)
+  const node = useMemo(() => explodedNodeId ? graph?.nodes.find((item) => item.id === explodedNodeId) ?? null : null,
+    [explodedNodeId, graph])
+  const model = useMemo(() => node ? buildExplodedModel(node, steps, timing) : null, [node, steps, timing])
+  if (!model) return null
+  return <PanelBoundary key={model.node.id} title="Exploded view">
+    <NodeExplodedView model={model} onClose={closeExplodedView}
+      onJumpToStep={(index) => navigateToStep(index)} activeStepIndex={steps.length ? currentStepIndex : null} />
+  </PanelBoundary>
+}
+
 export default function App() {
-  const workspace = useWorkspaceStore()
   const { connect, preset, graph, trace, connection, running, analyzing, analysisPending,
-    files, activeFile, selectedNodeId, currentStepIndex, baselineTrace, navigateToStep,
+    files, activeFile, selectedNodeId, baselineTrace,
     editFile, setActiveFile, loadPreset, loadSource, originalFiles,
-    cancelExecution, cancelAnalysis, analysisError, executionError, traceStale } = workspace
-  const hardwareSteps = useWorkspaceStore(selectSteps)
+    cancelExecution, cancelAnalysis, analysisError, executionError, traceStale,
+    health, abstractionLevel, sourceRevision, analyze } = useWorkspaceStore(useShallow((state) => ({
+    connect: state.connect, preset: state.preset, graph: state.graph, trace: state.trace,
+    connection: state.connection, running: state.running, analyzing: state.analyzing,
+    analysisPending: state.analysisPending, files: state.files, activeFile: state.activeFile,
+    selectedNodeId: state.selectedNodeId, baselineTrace: state.baselineTrace, editFile: state.editFile,
+    setActiveFile: state.setActiveFile, loadPreset: state.loadPreset, loadSource: state.loadSource,
+    originalFiles: state.originalFiles, cancelExecution: state.cancelExecution,
+    cancelAnalysis: state.cancelAnalysis, analysisError: state.analysisError,
+    executionError: state.executionError, traceStale: state.traceStale, health: state.health,
+    abstractionLevel: state.abstractionLevel, sourceRevision: state.sourceRevision, analyze: state.analyze,
+  })))
   const [tab, setTab] = useState<Tab>('source')
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [hardwareOpen, setHardwareOpen] = useState(false)
@@ -84,9 +125,9 @@ export default function App() {
 
   const backendReady = connection === 'connected' || connection === 'degraded'
   const hasGraph = Boolean(graph?.nodes.length)
-  const runReason = executionRestriction(workspace)
+  const runReason = useWorkspaceStore(executionRestriction)
   const canRun = backendReady && !runReason && !running && !analyzing
-  const activeStep = selectEditorStep(workspace)
+  const activeStep = useWorkspaceStore(selectEditorStep)
   const selectedNode = graph?.nodes.find((node) => node.id === selectedNodeId) ?? null
   const connectionLabel = { checking: 'Connecting', connected: 'Backend connected',
     degraded: 'Backend degraded', offline: 'Backend offline' }[connection]
@@ -124,7 +165,7 @@ export default function App() {
     try {
       await commands.flush()
       const state = useWorkspaceStore.getState()
-      if (!graph || state.graph !== graph || state.sourceRevision !== workspace.sourceRevision) {
+      if (!graph || state.graph !== graph || state.sourceRevision !== sourceRevision) {
         throw new Error('Source changed before the suggestion could be applied. Refresh the analysis and review it again.')
       }
       editFile(path, content)
@@ -195,7 +236,7 @@ export default function App() {
         <PresetSelector flushEditor={commands.flush} onLoad={switchPreset} />
         <div className="top-actions">
           <span className={'connection ' + connection} role="status"><i />{connectionLabel}</span>
-          <SourceImport available={!!workspace.health?.routes.analyze} flush={commands.flush} load={(file) => {
+          <SourceImport available={!!health?.routes.analyze} flush={commands.flush} load={(file) => {
             resetWorkspacePanels()
             return loadSource(file)
           }} />
@@ -209,7 +250,7 @@ export default function App() {
             (canRun ? 'Run the current workspace' : 'Wait for the current operation')}
             onClick={() => void runCurrent()}><Play size={14} />{running ? 'Running…' : 'Run Sandbox'}</button>}
           {running && <button className="button" onClick={cancelExecution}>Cancel run</button>}
-          <ExportMenu hasGraph={hasGraph} canRequestHtml={!!(preset && workspace.health?.routes.export)}
+          <ExportMenu hasGraph={hasGraph} canRequestHtml={!!(preset && health?.routes.export)}
             busy={exporting} onExport={(format) => void download(format)} />
           <button className="icon-button inspector-switch" aria-label="Toggle inspector" aria-expanded={inspectorOpen}
             aria-controls={panelId} title={inspectorOpen ? 'Hide inspector' : 'Show inspector'}
@@ -221,12 +262,13 @@ export default function App() {
         <section className="explorer" aria-label="Graph workspace">
           {analysisError && <div className="notice" role="alert">
             <CircleAlert size={16} aria-hidden="true" />{analysisError}
-            {hasGraph && <button className="button" onClick={() => void workspace.analyze()}>Retry analysis</button>}
+            {hasGraph && <button className="button" onClick={() => void analyze()}>Retry analysis</button>}
           </div>}
           {(executionError || runError || exportError) && <div className="notice" role="alert">
             <CircleAlert size={16} aria-hidden="true" />{[executionError, runError, exportError].filter(Boolean).join(' ')}
           </div>}
-          {(analyzing || analysisPending) && <div className="operation-status" role="status">
+          {/* With a graph on screen the canvas shows its own non-blocking "Updating…" badge instead. */}
+          {(analyzing || analysisPending) && !hasGraph && <div className="operation-status" role="status">
             {analysisPending ? 'Waiting to analyze source' : 'Analyzing source'}
             <button className="button" onClick={cancelAnalysis}>Cancel analysis</button>
           </div>}
@@ -237,8 +279,7 @@ export default function App() {
             <summary><Cpu size={16} aria-hidden="true" /> <span>Hardware</span><small>Tracked RAM &amp; simulated CPU</small><ChevronDown size={16} /></summary>
             {hardwareOpen && <div className="hardware-body">
               <PanelBoundary title="Hardware">
-                {HardwarePanel ? <HardwarePanel trace={trace} steps={hardwareSteps} currentStepIndex={currentStepIndex}
-                  onSelectStep={navigateToStep} onJumpToNode={jumpToSource} /> : <UnavailablePanel title="Hardware" />}
+                <HardwareSection onJumpToNode={jumpToSource} />
               </PanelBoundary>
             </div>}
           </details>
@@ -267,7 +308,7 @@ export default function App() {
 
       <footer className="statusbar">
         <span><GitBranch size={13} aria-hidden="true" /> {preset?.language.toUpperCase() ?? 'No preset selected'}</span>
-        {graph && <span>{['Architecture', 'Functions', 'Statements'][workspace.abstractionLevel - 1]} · {graph.nodes.length} nodes in analysis</span>}
+        {graph && <span>{['Architecture', 'Functions', 'Statements'][abstractionLevel - 1]} · {graph.nodes.length} nodes in analysis</span>}
         <span className="status-file">{activeFile}</span>
         <span>{running ? 'Executing' : traceStale ? 'Run again to refresh the trace' :
           trace ? { ok: 'Execution completed', error: 'Execution failed', timeout: 'Execution timed out' }[trace.status] :
@@ -275,6 +316,7 @@ export default function App() {
             connection === 'checking' ? 'Checking API' : 'API disconnected'}</span>
         <small>Built by Team AURA</small>
       </footer>
+      <ExplodedViewHost />
     </div>
   )
 }

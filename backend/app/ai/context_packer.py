@@ -28,7 +28,7 @@ GROUNDING_RULE = (
     "never invent links."
 )
 MAX_SNIPPET_LINES = 60
-DEFAULT_MAX_CHARS = 6000
+DEFAULT_MAX_CHARS = 24000
 TOP_BOTTLENECKS = 5
 MAX_CITATIONS = 12
 
@@ -85,6 +85,8 @@ _LANGUAGE_RE = re.compile(r"(?<![\w.+#-])(cobol|fortran|java|python|c)(?![\w+#])
 
 # Progressive budgets: (max_nodes, snippet_nodes, snippet_lines, summary_chars, max_edges, impact_ids)
 _BUDGETS: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (120, 16, MAX_SNIPPET_LINES, 160, 180, 40),
+    (80, 10, MAX_SNIPPET_LINES, 140, 120, 30),
     (40, 6, MAX_SNIPPET_LINES, 120, 60, 20),
     (30, 4, 40, 90, 40, 15),
     (22, 3, 25, 70, 30, 12),

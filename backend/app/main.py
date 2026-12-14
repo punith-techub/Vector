@@ -19,22 +19,13 @@ try:
 except ImportError:
     pass
 
-from typing import Optional
-
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.middleware.gzip import GZipMiddleware
 
-from contracts.schemas import (
-    AnalyzeRequest,
-    CodeFile,
-    CodeGraphResponse,
-    HealthResponse,
-    ImpactEntry,
-)
-from app.routes import execute, export
+from contracts.schemas import HealthResponse
+from app.routes import ai, analyze, execute, export
 from app.sandbox.docker_executor import check_docker_availability
-from app.sandbox.fallback_analyzer import build_fallback_code_graph
 
 logger = logging.getLogger("vector.gateway")
 
@@ -58,66 +49,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Statement-level graphs and their impact maps are large but highly repetitive JSON.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
-# Punith's core routers (always mounted)
+app.include_router(analyze.router)
 app.include_router(execute.router)
+app.include_router(ai.router)
 app.include_router(export.router)
 
 _mounted_routes: dict[str, bool] = {
-    "analyze": False,
+    "analyze": True,
     "execute": True,
-    "ai": False,
+    "ai": True,
     "export": True,
 }
-
-# Guarded import for Eshan's analyzer router (with deterministic fallback until merged)
-try:
-    from app.routes import analyze  # type: ignore
-
-    app.include_router(analyze.router)
-    _mounted_routes["analyze"] = True
-except ImportError as exc:
-    logger.info("Optional router app.routes.analyze not present yet (%s); mounting Tree-sitter/NetworkX fallback analyzer", exc)
-
-    class _FallbackImpactRequest(BaseModel):
-        node_id: str
-        files: list[CodeFile] = []
-        entry_file: Optional[str] = None
-        language: str = "auto"
-        graph: Optional[CodeGraphResponse] = None
-
-    _fallback_analyze_router = APIRouter(tags=["analyze-fallback"])
-
-    @_fallback_analyze_router.post("/api/analyze", response_model=CodeGraphResponse)
-    def api_analyze_fallback(request: AnalyzeRequest) -> CodeGraphResponse:
-        return build_fallback_code_graph(request)
-
-    @_fallback_analyze_router.post("/api/analyze/impact", response_model=ImpactEntry)
-    def api_analyze_impact_fallback(request: _FallbackImpactRequest) -> ImpactEntry:
-        graph = request.graph or build_fallback_code_graph(
-            AnalyzeRequest(
-                files=request.files,
-                entry_file=request.entry_file,
-                language=request.language,
-                abstraction_level=3,
-            )
-        )
-        entry = graph.impact_map.get(request.node_id)
-        if entry is None:
-            raise HTTPException(status_code=404, detail=f"Node '{request.node_id}' not found")
-        return entry
-
-    app.include_router(_fallback_analyze_router)
-    _mounted_routes["analyze"] = True
-
-# Guarded import for Shashank's Gemini Smart AI router
-try:
-    from app.routes import ai  # type: ignore
-
-    app.include_router(ai.router)
-    _mounted_routes["ai"] = True
-except ImportError as exc:
-    logger.info("Optional router app.routes.ai not present yet: %s", exc)
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])

@@ -20,6 +20,8 @@ export class ApiError extends Error {
   }
 }
 
+export const MAX_TRACE_STEPS = 5000
+
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const text = (value: unknown): value is string => typeof value === 'string'
@@ -58,7 +60,8 @@ function preset(value: unknown): value is Preset {
     value.files.some((file) => file.path === value.entry_file) &&
     record(value.input_schema) && oneOf(value.input_schema.kind, presetKinds) &&
     bool(value.input_schema.executable) && list(value.input_schema.fields, inputField) &&
-    unique(value.input_schema.fields.map((field) => field.name))
+    unique(value.input_schema.fields.map((field) => field.name)) &&
+    (value.max_steps === undefined || (line(value.max_steps) && value.max_steps <= MAX_TRACE_STEPS))
 }
 
 function graphNode(value: unknown): value is GraphNode {
@@ -215,7 +218,7 @@ export function assertExecutionRequest(input: ExecuteRequest) {
     throw new ApiError('policy', 'Python execution cannot request host local mode.')
   }
   if (!input.files.some((file) => file.path === input.entry_file) ||
-    (input.max_steps !== undefined && (!line(input.max_steps) || input.max_steps > 5000))) {
+    (input.max_steps !== undefined && (!line(input.max_steps) || input.max_steps > MAX_TRACE_STEPS))) {
     throw new ApiError('validation', 'Check the execution entry file and step limit.')
   }
 }

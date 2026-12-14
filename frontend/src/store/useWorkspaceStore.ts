@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { api, ApiError, type AbstractionLevel, type CodeFile, type CodeGraph, type ExecuteRequest,
   type HealthResponse, type Preset, type Trace, type TraceStep } from '../api/client'
 import { streamExecution } from '../api/streamExecution'
-import { indexGraph } from '../components/canvas/graphModel'
+import { changedNodeIds, indexGraph } from '../components/canvas/graphModel'
 import { validateInputs, type InputValidation } from '../components/controls/inputs/inputValidation'
 import { flushPendingEdits } from '../components/editor/pendingEdits'
 
@@ -31,8 +31,10 @@ type State = {
   followExecution: boolean
   playbackSpeed: number
   expandedNodeIds: Set<string>
+  recentlyChangedNodeIds: Set<string>
   abstractionLevel: AbstractionLevel
   selectedNodeId: string | null
+  explodedNodeId: string | null
   impactFilter: Impact
   inputs: Inputs
   inputDraftPending: boolean
@@ -81,6 +83,8 @@ type Workspace = State & {
   setExpandedNodes: (ids: ReadonlySet<string>) => void
   setImpactFilter: (filter: Impact) => void
   reset: () => void
+  openExplodedView: (id: string) => void
+  closeExplodedView: () => void
 }
 
 const emptyExecution = {
@@ -93,12 +97,18 @@ const initialState = (): State => ({
   ...emptyExecution,
   connection: 'checking', health: null, presets: [], preset: null, files: [], originalFiles: [],
   activeFile: null, graph: null, graphInitialized: false, followExecution: false, playbackSpeed: 1,
-  expandedNodeIds: new Set(), abstractionLevel: 2, selectedNodeId: null, impactFilter: 'off',
+  expandedNodeIds: new Set(), recentlyChangedNodeIds: new Set(), abstractionLevel: 3, selectedNodeId: null, explodedNodeId: null, impactFilter: 'off',
   inputs: {}, inputDraftPending: false, workspaceRevision: 0, sourceRevision: 0, edited: false, traceStale: false,
   analyzing: false, analysisPending: false, running: false, playbackEpoch: 0, connectionError: null, analysisError: null,
 })
 
 export const EDIT_ANALYSIS_DELAY_MS = 350
+/** Trace step budget used when a preset does not declare its own max_steps. */
+export const DEFAULT_MAX_STEPS = 400
+/** Graphs at or below this size open fully expanded so every statement is visible at once. */
+export const AUTO_EXPAND_NODE_LIMIT = 80
+/** How long nodes added or changed by an edit keep their highlight. */
+export const CHANGE_HIGHLIGHT_MS = 1600
 export const selectSteps = (state: State) => state.trace?.steps ?? state.streamedSteps
 export const selectActiveStep = (state: State) => selectSteps(state)[state.currentStepIndex] ?? null
 export const selectActiveExecutionNodeId = (state: State) => selectActiveStep(state)?.node_id || null
@@ -153,7 +163,7 @@ export function buildExecutionRequest({
   if (!preset?.input_schema.executable || (preset.language !== 'python' && preset.language !== 'c')) return null
   const mode: ExecuteRequest['mode'] = preset.language === 'c' ? 'auto' : 'docker'
   return {
-    language: preset.language, files, entry_file: preset.entry_file, inputs, max_steps: 400, mode,
+    language: preset.language, files, entry_file: preset.entry_file, inputs, max_steps: preset.max_steps ?? DEFAULT_MAX_STEPS, mode,
     ...(graph ? { graph_nodes: graph.nodes } : {}),
   }
 }
@@ -192,6 +202,13 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
   let debounce: ReturnType<typeof setTimeout> | undefined
   let lastSuccess: SuccessfulRun | undefined
   let priorSource: SuccessfulRun | undefined
+  let graphRevision: number | undefined
+  let changeTimer: ReturnType<typeof setTimeout> | undefined
+
+  function clearChangeHighlight() {
+    clearTimeout(changeTimer)
+    changeTimer = undefined
+  }
 
   function stopAnalysis() {
     clearTimeout(debounce)
@@ -225,12 +242,14 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
     stopExecution()
     lastSuccess = undefined
     priorSource = undefined
+    graphRevision = undefined
+    clearChangeHighlight()
     const originalFiles = structuredClone(preset.files)
     set({
       ...emptyExecution, playbackEpoch: state.playbackEpoch + 1, preset, originalFiles, files: structuredClone(originalFiles),
       activeFile: preset.entry_file, inputs: structuredClone(preset.default_inputs), inputDraftPending: false,
       graph: null, graphInitialized: false,
-      selectedNodeId: null, expandedNodeIds: new Set(), edited: false, traceStale: false,
+      selectedNodeId: null, explodedNodeId: null, expandedNodeIds: new Set(), recentlyChangedNodeIds: new Set(), edited: false, traceStale: false,
       analyzing: false, analysisPending: false, running: false, analysisError: null,
       workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1,
     })
@@ -305,7 +324,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       const files = state.files.map((file) => file.path === path ? { ...file, content } : file)
       const edited = files.some((file, index) => file.content !== state.originalFiles[index]?.content)
       set({
-        ...invalidateTrace(state), files, edited, graph: null, selectedNodeId: null, analyzing: false,
+        ...invalidateTrace(state), files, edited, analyzing: false,
         analysisPending: true, analysisError: null, sourceRevision: state.sourceRevision + 1,
         workspaceRevision: state.workspaceRevision + 1,
       })
@@ -319,7 +338,7 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
     },
     async analyze(level = get().abstractionLevel) {
       flushPendingEdits()
-      const { files, preset } = get()
+      const { files, preset, sourceRevision } = get()
       if (!preset) return
       stopAnalysis()
       const controller = new AbortController()
@@ -330,13 +349,28 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
           files, entry_file: preset.entry_file, language: 'auto', abstraction_level: level,
         }, { signal: controller.signal })
         if (analysis !== controller) return
-        const { selectedNodeId, expandedNodeIds, graphInitialized } = get()
-        const ids = indexGraph(graph).nodes
+        const { selectedNodeId, explodedNodeId, expandedNodeIds, graphInitialized, graph: previous } = get()
+        const index = indexGraph(graph)
+        const ids = index.nodes
+        // Highlight only what a source edit changed, not what a level switch revealed.
+        const changed = previous && graphRevision !== undefined && graphRevision !== sourceRevision
+          ? changedNodeIds(previous, graph) : new Set<string>()
+        graphRevision = sourceRevision
+        clearChangeHighlight()
+        if (changed.size) {
+          changeTimer = setTimeout(() => {
+            changeTimer = undefined
+            if (get().graph === graph) set({ recentlyChangedNodeIds: new Set() })
+          }, CHANGE_HIGHLIGHT_MS)
+        }
         set({
           graph, graphInitialized: graphInitialized || ids.size > 0, abstractionLevel: level, analyzing: false,
+          recentlyChangedNodeIds: changed,
           selectedNodeId: selectedNodeId && ids.has(selectedNodeId) ? selectedNodeId : null,
-          expandedNodeIds: graphInitialized ? new Set([...expandedNodeIds].filter((id) => ids.has(id))) :
-            new Set(ids.has(graph.root_node_id) ? [graph.root_node_id] : []),
+          explodedNodeId: explodedNodeId && ids.has(explodedNodeId) ? explodedNodeId : null,
+          expandedNodeIds: ids.size <= AUTO_EXPAND_NODE_LIMIT ? new Set(index.children.keys()) :
+            graphInitialized ? new Set([...expandedNodeIds].filter((id) => ids.has(id))) :
+              new Set(ids.has(graph.root_node_id) ? [graph.root_node_id] : []),
         })
       } catch (error) {
         if (analysis === controller) set({ analyzing: false, analysisError: message(error, 'Analysis could not be loaded.') })
@@ -512,6 +546,10 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
     },
     setExpandedNodes(ids) { set({ expandedNodeIds: new Set(ids) }) },
     setImpactFilter(impactFilter) { set({ impactFilter }) },
+    openExplodedView(id) {
+      if (get().graph?.nodes.some((node) => node.id === id)) set({ explodedNodeId: id })
+    },
+    closeExplodedView() { if (get().explodedNodeId !== null) set({ explodedNodeId: null }) },
     reset() {
       const state = get()
       connection?.abort()
@@ -520,6 +558,8 @@ export const useWorkspaceStore = create<Workspace>((set, get) => {
       stopExecution()
       lastSuccess = undefined
       priorSource = undefined
+      graphRevision = undefined
+      clearChangeHighlight()
       set({ ...initialState(), playbackEpoch: state.playbackEpoch + 1,
         workspaceRevision: state.workspaceRevision + 1, sourceRevision: state.sourceRevision + 1 })
     },

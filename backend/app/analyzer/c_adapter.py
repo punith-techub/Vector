@@ -120,7 +120,7 @@ class CAdapter(BaseLanguageAdapter):
                     inc = txt(ch)
                     m = re.search(r'"([^"]+)"', inc)
                     if m:
-                        parsed.pending_imports.append(PendingImport(parsed.module_id, PurePosixPath(m.group(1)).stem))
+                        parsed.pending_imports.append(PendingImport(parsed.module_id, m.group(1)))
 
                 elif ctype == "struct_specifier" and ch.child_by_field_name("body") is not None:
                     name_n = ch.child_by_field_name("name")
@@ -235,7 +235,7 @@ class CAdapter(BaseLanguageAdapter):
                         if add_node(
                             GraphNode(
                                 id=call_id,
-                                label=call_txt[:44],
+                                label=(lines[c_s - 1].strip() if c_s - 1 < len(lines) else call_txt)[:44],  # whole line, e.g. `p1 = realloc(p1, 256);`
                                 kind="call",
                                 file_path=path,
                                 start_line=c_s,
@@ -243,7 +243,7 @@ class CAdapter(BaseLanguageAdapter):
                                 parent_id=parent_id,
                                 complexity=1,
                                 summary=f"C {tag}: {call_txt}",
-                                code_snippet=call_txt,
+                                code_snippet=(lines[c_s - 1].strip() if c_s - 1 < len(lines) else call_txt),
                             )
                         ):
                             if last_id:

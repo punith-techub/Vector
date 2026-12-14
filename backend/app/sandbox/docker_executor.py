@@ -26,8 +26,12 @@ MAX_DOCKER_OUTPUT_BYTES = int(os.getenv("SANDBOX_MAX_OUTPUT_BYTES", str(4 * 1024
 MAX_TIMEOUT_SEC = 15.0
 MIN_TIMEOUT_SEC = 0.5
 _STARTUP_CACHE_TTL_SEC = 30.0
+# Short positive-only cache for the daemon + image probes (`docker info` / `docker image inspect`)
+# so back-to-back executions don't spawn extra docker processes. Failures are never cached.
+_AVAILABILITY_CACHE_TTL_SEC = 10.0
 _ORIGINAL_SUBPROCESS_RUN = subprocess.run
 _STARTUP_CACHE: dict[str, tuple[str, float]] = {}
+_AVAILABILITY_CACHE: dict[str, tuple[str, float]] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -56,8 +60,18 @@ def _clear_startup_cache(image: Optional[str] = None) -> None:
     with _CACHE_LOCK:
         if image is None:
             _STARTUP_CACHE.clear()
+            _AVAILABILITY_CACHE.clear()
         else:
             _STARTUP_CACHE.pop(image, None)
+            _AVAILABILITY_CACHE.pop(image, None)
+
+
+def _cached_server_version(image: str) -> Optional[str]:
+    with _CACHE_LOCK:
+        cached = _AVAILABILITY_CACHE.get(image)
+    if cached and (time.monotonic() - cached[1]) < _AVAILABILITY_CACHE_TTL_SEC:
+        return cached[0]
+    return None
 
 
 def _build_probe_command(target_image: str) -> list[str]:
@@ -95,41 +109,46 @@ def check_docker_availability(
         _clear_startup_cache(target_image)
         return False, "Docker CLI is not installed or unavailable on PATH."
 
-    try:
-        info = subprocess.run(
-            ["docker", "info", "--format", "{{.ServerVersion}}"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-        )
-    except Exception as exc:
-        _clear_startup_cache(target_image)
-        return False, f"Docker daemon probe failed: {exc}"
+    server_version = _cached_server_version(target_image)
+    if server_version is None:
+        try:
+            info = subprocess.run(
+                ["docker", "info", "--format", "{{.ServerVersion}}"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+        except Exception as exc:
+            _clear_startup_cache(target_image)
+            return False, f"Docker daemon probe failed: {exc}"
 
-    if info.returncode != 0:
-        _clear_startup_cache(target_image)
-        detail = info.stderr.strip() or info.stdout.strip() or f"exit code {info.returncode}"
-        return False, f"Docker daemon is unavailable: {detail[:300]}"
+        if info.returncode != 0:
+            _clear_startup_cache(target_image)
+            detail = info.stderr.strip() or info.stdout.strip() or f"exit code {info.returncode}"
+            return False, f"Docker daemon is unavailable: {detail[:300]}"
 
-    server_version = info.stdout.strip() or "unknown"
+        server_version = info.stdout.strip() or "unknown"
 
-    try:
-        inspect = subprocess.run(
-            ["docker", "image", "inspect", target_image],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-        )
-    except Exception as exc:
-        _clear_startup_cache(target_image)
-        return False, f"Docker image inspection failed for '{target_image}': {exc}"
+        try:
+            inspect = subprocess.run(
+                ["docker", "image", "inspect", target_image],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+        except Exception as exc:
+            _clear_startup_cache(target_image)
+            return False, f"Docker image inspection failed for '{target_image}': {exc}"
 
-    if inspect.returncode != 0:
-        _clear_startup_cache(target_image)
-        detail = inspect.stderr.strip() or f"image '{target_image}' not found"
-        return False, f"Docker sandbox image '{target_image}' is unavailable: {detail[:300]}"
+        if inspect.returncode != 0:
+            _clear_startup_cache(target_image)
+            detail = inspect.stderr.strip() or f"image '{target_image}' not found"
+            return False, f"Docker sandbox image '{target_image}' is unavailable: {detail[:300]}"
+
+        with _CACHE_LOCK:
+            _AVAILABILITY_CACHE[target_image] = (server_version, time.monotonic())
 
     if verify_startup:
         now = time.monotonic()
@@ -414,6 +433,7 @@ def execute_python_docker(
                 )
             except Exception as exc:
                 _cleanup_container(container_name)
+                _clear_startup_cache(target_image)
                 return _docker_error(
                     "DOCKER_STARTUP_FAILED",
                     f"Failed to start Docker sandbox container: {exc}",
@@ -440,6 +460,7 @@ def execute_python_docker(
                 )
             except Exception as exc:
                 _cleanup_container(container_name)
+                _clear_startup_cache(target_image)
                 return _docker_error(
                     "DOCKER_STARTUP_FAILED",
                     f"Failed to start Docker sandbox container: {exc}",
@@ -460,6 +481,9 @@ def execute_python_docker(
                     t0,
                 )
 
+        if rc == 125:
+            # `docker run` itself failed (daemon/image problem), not the user's program.
+            _clear_startup_cache(target_image)
         if rc != 0 or not stdout_str.strip():
             err_detail = stderr_str.strip()[:2000] or f"Container exited with code {rc}"
             return _docker_error(

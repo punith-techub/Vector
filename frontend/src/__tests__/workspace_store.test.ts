@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import * as streaming from '../api/streamExecution'
 import {
-  buildExecutionRequest, compatibleCodeBaseline, EDIT_ANALYSIS_DELAY_MS, runUnavailable, selectActiveExecutionNodeId,
+  buildExecutionRequest, compatibleCodeBaseline, CHANGE_HIGHLIGHT_MS, EDIT_ANALYSIS_DELAY_MS, runUnavailable, selectActiveExecutionNodeId,
   selectEditorStep, selectPreviousExecutionNodeId, useWorkspaceStore,
 } from '../store/useWorkspaceStore'
 import { registerPendingEditFlusher } from '../components/editor/pendingEdits'
@@ -49,7 +49,8 @@ describe('workspace revisions and execution lifecycle', () => {
     store().editFile('main.py', '# edit two')
     expect(store().sourceRevision).toBe(previous + 2)
     expect(store().originalFiles[0]?.content).toEqual(binarySearch.files[0]?.content)
-    expect(store().graph).toBeNull()
+    // The previous graph stays on the canvas while the edit is re-analyzed.
+    expect(store().graph).toEqual(graph)
     expect(store().analysisPending).toBe(true)
     expect(buildExecutionRequest(store())?.files[0]?.content).toBe('# edit two')
     expect(buildExecutionRequest(store())?.mode).toBe('docker')
@@ -281,5 +282,38 @@ describe('workspace revisions and execution lifecycle', () => {
     expect(compatibleCodeBaseline(initial, { ...edited, trace: { ...trace, status: 'timeout' } })).toBeNull()
     expect(compatibleCodeBaseline({ ...initial, trace: { ...trace, status: 'error' } }, edited)).toBeNull()
     expect(compatibleCodeBaseline(initial, { ...edited, files: initial.files })).toBeNull()
+  })
+})
+
+describe('live re-analysis after edits', () => {
+  it('keeps the previous graph and selection while an edit is pending, then highlights what changed', async () => {
+    vi.useFakeTimers()
+    const analyze = await load()
+    const kept = graph.nodes[1]!
+    store().selectNode(kept.id)
+    store().editFile('main.py', '# changed')
+    expect(store().graph).toBe(graph)
+    expect(store().selectedNodeId).toBe(kept.id)
+    expect(store().analysisPending).toBe(true)
+
+    const edited = { ...graph, nodes: [...graph.nodes, { ...kept, id: 'main.py:L99:statement', label: 'added = 1',
+      code_snippet: 'added = 1', start_line: 99, end_line: 99, parent_id: graph.root_node_id }] }
+    analyze.mockResolvedValueOnce(edited)
+    await vi.advanceTimersByTimeAsync(EDIT_ANALYSIS_DELAY_MS)
+    expect(store().graph).toBe(edited)
+    expect(store().selectedNodeId).toBe(kept.id)
+    expect(store().recentlyChangedNodeIds).toEqual(new Set(['main.py:L99:statement']))
+    await vi.advanceTimersByTimeAsync(CHANGE_HIGHLIGHT_MS)
+    expect(store().recentlyChangedNodeIds.size).toBe(0)
+  })
+
+  it('does not highlight nodes revealed by a level switch and defaults to the Statements level', async () => {
+    const analyze = await load()
+    expect(analyze.mock.calls[0]?.[0].abstraction_level).toBe(3)
+    analyze.mockResolvedValueOnce({ ...graph, nodes: graph.nodes.slice(0, 2) })
+    await store().setAbstractionLevel(1)
+    analyze.mockResolvedValueOnce(graph)
+    await store().setAbstractionLevel(3)
+    expect(store().recentlyChangedNodeIds.size).toBe(0)
   })
 })

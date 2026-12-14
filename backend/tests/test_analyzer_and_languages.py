@@ -167,3 +167,202 @@ def test_java_order_service_detects_sql_declaration_db_edge() -> None:
         e.kind == "uses_db" and e.source == "OrderService.persistOrder" and e.target == "ext:OrderService_db"
         for e in parsed.edges
     )
+
+
+# ---------------------------------------------------------------------------
+# Live visualization: statement nodes in execution order & qualified methods
+# ---------------------------------------------------------------------------
+
+_SCRIPT_SRC = "nums=[5,3,8]\ntotal=0\nfor n in nums:\n    if n>4:\n        total+=n\nprint(total)\n"
+_TWO_CLASSES_SRC = (
+    "class A:\n    def run(self):\n        return 1\n\n"
+    "class B:\n    def run(self):\n        return 2\n"
+)
+
+
+def _analyze_level3(path: str, content: str) -> dict:
+    resp = client.post(
+        "/api/analyze",
+        json={"files": [{"path": path, "content": content}], "abstraction_level": 3},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _with_both_parsers(monkeypatch, fn):
+    """Run fn under the tree-sitter path and again under the stdlib ast fallback."""
+    from app.analyzer import python_adapter
+
+    fn()
+    monkeypatch.setattr(python_adapter, "_PY_LANGUAGE", None)
+    fn()
+
+
+def test_function_less_script_yields_statement_chain(monkeypatch):
+    def check():
+        graph = _analyze_level3("pasted.py", _SCRIPT_SRC)
+        by_line = {n["start_line"]: n for n in graph["nodes"] if n["kind"] != "module"}
+        for line in (1, 2, 5):
+            assert by_line[line]["kind"] == "statement", by_line.get(line)
+        assert by_line[6]["kind"] in ("statement", "call")
+        assert by_line[3]["kind"] == "loop" and by_line[4]["kind"] == "branch"
+
+        # Connected flow chain: module -> L1 -> L2 -> loop -> branch -> L5, then loop -> L6
+        flow = {(e["source"], e["target"]) for e in graph["edges"]}
+        chain = ["pasted.py", by_line[1]["id"], by_line[2]["id"], by_line[3]["id"], by_line[4]["id"], by_line[5]["id"]]
+        for src, dst in zip(chain, chain[1:]):
+            assert (src, dst) in flow, (src, dst)
+        assert (by_line[3]["id"], by_line[6]["id"]) in flow
+
+    _with_both_parsers(monkeypatch, check)
+
+
+def test_statement_nodes_hidden_at_function_level():
+    resp = client.post(
+        "/api/analyze",
+        json={"files": [{"path": "pasted.py", "content": _SCRIPT_SRC}], "abstraction_level": 2},
+    )
+    assert resp.status_code == 200
+    assert not [n for n in resp.json()["nodes"] if n["kind"] == "statement"]
+
+
+def test_docstrings_are_not_statement_nodes(monkeypatch):
+    def check():
+        graph = _analyze_level3("d.py", '"""Module doc."""\ndef f():\n    """Fn doc."""\n    x = 1\n')
+        labels = [n["label"] for n in graph["nodes"] if n["kind"] == "statement"]
+        assert labels == ["x = 1"]
+
+    _with_both_parsers(monkeypatch, check)
+
+
+def test_same_name_methods_in_different_classes_are_distinct(monkeypatch):
+    def check():
+        graph = _analyze_level3("m.py", _TWO_CLASSES_SRC)
+        fn_ids = {n["id"]: n for n in graph["nodes"] if n["kind"] == "function"}
+        assert {"m.A.run", "m.B.run"} <= set(fn_ids)
+        assert fn_ids["m.A.run"]["parent_id"] == "m.A"
+        assert fn_ids["m.B.run"]["parent_id"] == "m.B"
+
+    _with_both_parsers(monkeypatch, check)
+
+
+def test_module_function_keeps_unqualified_id_and_wins_call_resolution():
+    src = "class Svc:\n    def helper(self):\n        return 1\n\ndef helper():\n    return 2\n\ndef main():\n    helper()\n"
+    graph = _analyze_level3("app.py", src)
+    ids = {n["id"] for n in graph["nodes"]}
+    assert {"app.helper", "app.Svc.helper", "app.main"} <= ids
+    call_targets = {e["target"] for e in graph["edges"] if e["kind"] == "calls"}
+    assert "app.helper" in call_targets and "app.Svc.helper" not in call_targets
+
+
+def test_nested_functions_with_same_name_are_not_dropped():
+    src = "def a():\n    def inner():\n        return 1\n    return inner()\n\ndef b():\n    def inner():\n        return 2\n    return inner()\n"
+    graph = _analyze_level3("n.py", src)
+    ids = {n["id"] for n in graph["nodes"] if n["kind"] == "function"}
+    assert {"n.a.inner", "n.b.inner"} <= ids
+
+
+# ---------------------------------------------------------------------------
+# Import-aware cross-file call resolution
+# ---------------------------------------------------------------------------
+
+
+def _analyze_files(files: dict[str, str], entry: str, level: int = 2) -> dict:
+    resp = client.post(
+        "/api/analyze",
+        json={
+            "files": [{"path": p, "content": c} for p, c in files.items()],
+            "entry_file": entry,
+            "abstraction_level": level,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _call_edges(graph: dict) -> set[tuple[str, str]]:
+    return {(e["source"], e["target"]) for e in graph["edges"] if e["kind"] == "calls"}
+
+
+_HELPER_B = "def helper():\n    return 'b'\n"
+_HELPER_C = "def helper():\n    return 'c'\n"
+
+
+def test_from_import_and_alias_resolve_to_the_imported_module(monkeypatch):
+    files = {
+        "a.py": "from b import helper\nfrom c import helper as h2\n\ndef main():\n    helper()\n    h2()\n",
+        "b.py": _HELPER_B,
+        "c.py": _HELPER_C,
+    }
+
+    def check():
+        edges = _call_edges(_analyze_files(files, "a.py"))
+        assert ("a.main", "b.helper") in edges
+        assert ("a.main", "c.helper") in edges
+
+    _with_both_parsers(monkeypatch, check)
+
+
+def test_ambiguous_bare_name_without_import_is_not_guessed(monkeypatch):
+    files = {"a.py": "def main():\n    helper()\n", "b.py": _HELPER_B, "c.py": _HELPER_C}
+
+    def check():
+        edges = _call_edges(_analyze_files(files, "a.py"))
+        assert not any(target.endswith(".helper") for _, target in edges)
+
+    _with_both_parsers(monkeypatch, check)
+
+
+def test_module_alias_attribute_call_resolves(monkeypatch):
+    files = {
+        "a.py": "import b as bb\nimport c\n\ndef main():\n    bb.helper()\n    c.helper()\n",
+        "b.py": _HELPER_B,
+        "c.py": _HELPER_C,
+    }
+
+    def check():
+        edges = _call_edges(_analyze_files(files, "a.py"))
+        assert ("a.main", "b.helper") in edges
+        assert ("a.main", "c.helper") in edges
+
+    _with_both_parsers(monkeypatch, check)
+
+
+def test_self_method_call_resolves_to_own_class_method(monkeypatch):
+    src = (
+        "class A:\n    def run(self):\n        return self.step()\n\n    def step(self):\n        return 1\n\n"
+        "class B:\n    def step(self):\n        return 2\n"
+    )
+
+    def check():
+        graph = _analyze_files({"m.py": src}, "m.py", level=3)
+        call_sources = {e["source"]: e["target"] for e in graph["edges"] if e["kind"] == "calls"}
+        assert "m.A.step" in call_sources.values()
+        assert "m.B.step" not in call_sources.values()
+
+    _with_both_parsers(monkeypatch, check)
+
+
+def test_same_stem_c_source_and_header_are_both_modules():
+    files = {
+        "foo.c": '#include "foo.h"\n\nint add(int a, int b) { return a + b; }\n',
+        "foo.h": "int add(int a, int b);\n",
+    }
+    graph = _analyze_files(files, "foo.c", level=1)
+    module_ids = {n["id"] for n in graph["nodes"] if n["kind"] == "module"}
+    assert {"foo.c", "foo.h"} <= module_ids
+    group_ids = [g["id"] for g in graph["groups"]]
+    assert len(group_ids) == len(set(group_ids))
+    assert any(e["kind"] == "imports" and e["source"] == "foo.c" and e["target"] == "foo.h" for e in graph["edges"])
+
+
+def test_same_stem_python_packages_resolve_by_path():
+    files = {
+        "main.py": "from pkg.a import util\nfrom pkg.b.util import run\n\ndef go():\n    util.run()\n    run()\n",
+        "pkg/a/util.py": "def run():\n    return 'a'\n",
+        "pkg/b/util.py": "def run():\n    return 'b'\n",
+    }
+    graph = _analyze_files(files, "main.py")
+    edges = _call_edges(graph)
+    assert ("main.go", "pkg.a.util.run") in edges
+    assert ("main.go", "pkg.b.util.run") in edges
